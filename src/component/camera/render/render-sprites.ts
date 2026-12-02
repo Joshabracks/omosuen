@@ -39,6 +39,7 @@ import {
   SPRITE_FLAG_MATERIAL,
   SPRITE_FLAG_NORMAL,
   SPRITE_FLAG_SILHOUETTE,
+  SPRITE_FLAG_IGNORE_FOG,
   SPRITE_INSTANCE_FLOATS,
   SPRITE_OFFSET_EMISSION,
   SPRITE_OFFSET_FOG,
@@ -760,7 +761,10 @@ export function renderSprites(
     const drawKind = fogDrawKind(
       sprite._fowStatus,
       spriteSelfLit[si],
-      sprite.trackedByFog !== false,
+      // `ignoreFog` reads as untracked here, which is the 'live' answer. A
+      // phantom is decided before this argument is consulted, so memories are
+      // unaffected.
+      sprite.trackedByFog !== false && sprite.ignoreFog !== true,
       spriteFogManagesSprites,
     );
     if (drawKind === 'skip') continue;
@@ -862,9 +866,15 @@ export function renderSprites(
       phantomNexusId !== undefined &&
       isPhantomCoveredBySprite(phantomNexusId);
 
+    // `SpriteT.ignoreFog`: fully visible by declaration, so the visibility
+    // walk (and its line-of-sight rays) is skipped outright.
+    const ignoreFog = sprite.ignoreFog === true && !isPhantom;
+
     let spriteVis = 1;
     if (covered) {
       spriteVis = 0;
+    } else if (ignoreFog) {
+      spriteVis = 1;
     } else if (
       fogMask &&
       fogCellDims &&
@@ -908,7 +918,9 @@ export function renderSprites(
       ? phantomNexusId !== undefined
         ? phantomFogAlpha(phantomNexusId)
         : 1
-      : spriteFogPresence(sprite.id!);
+      : ignoreFog
+        ? 1
+        : spriteFogPresence(sprite.id!);
 
     // Get albedo texture map (required)
     const textureMapKeys = sprite.textureMapKeys;
@@ -1070,6 +1082,7 @@ export function renderSprites(
     if (emissionFrame) flags |= SPRITE_FLAG_EMISSION;
     if (materialFrame) flags |= SPRITE_FLAG_MATERIAL;
     if (showSilhouette) flags |= SPRITE_FLAG_SILHOUETTE;
+    if (ignoreFog) flags |= SPRITE_FLAG_IGNORE_FOG;
 
     data[o + SPRITE_OFFSET_FOG] = sprite.opacity;
     data[o + SPRITE_OFFSET_FOG + 1] = spriteVis;

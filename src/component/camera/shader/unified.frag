@@ -167,6 +167,7 @@ const uint SPRITE_FLAG_NORMAL = 2u;
 const uint SPRITE_FLAG_EMISSION = 4u;
 const uint SPRITE_FLAG_MATERIAL = 8u;
 const uint SPRITE_FLAG_SILHOUETTE = 16u;
+const uint SPRITE_FLAG_IGNORE_FOG = 32u;
     // Record texels the fragment shader fetches for itself.
 const int SPRITE_TEXEL_UV_NORMAL = 7;
 const int SPRITE_TEXEL_UV_EMISSION = 8;
@@ -293,6 +294,7 @@ in vec3 v_origWorldPos;
 in vec3 v_spriteGroundPos;
 in float v_emission;
 flat in vec3 v_trueFaceDir;
+flat in float v_cellIgnoreFog;
     // Per-sprite, from the instance record (see unified.vert). Zero in cell mode.
 flat in highp vec4 v_spriteUvBounds;
 flat in highp vec4 v_spriteTint;
@@ -1004,7 +1006,12 @@ void main() {
         // cell-map opts out (cellMap.revealExempt) or no visibility shape --
         // vision source OR visibility volume -- is active in the scene at all.
         // A volume alone activates fog, just as a source does.
-        bool fogActive = !u_fogExempt && u_visNumShapes > 0;
+        //
+        // v_cellIgnoreFog is `CellData.ignoreFog`: that one cell's faces draw
+        // live. Nothing else changes -- it is not an observation, so the
+        // explored state, the cells around it and any sprite in it are fogged
+        // exactly as before.
+        bool fogActive = !u_fogExempt && u_visNumShapes > 0 && v_cellIgnoreFog < 0.5;
         vec3 fragCellPos = v_origWorldPos / u_cellSize;
         // The solid cell owning this face -- what a visibility volume tests, so
         // its edge falls on the cell grid (same face->cell mapping the
@@ -1295,6 +1302,9 @@ void main() {
         bool hasEmission = (spriteFlags & SPRITE_FLAG_EMISSION) != 0u;
         bool hasMaterial = (spriteFlags & SPRITE_FLAG_MATERIAL) != 0u;
         bool showSilhouette = (spriteFlags & SPRITE_FLAG_SILHOUETTE) != 0u;
+        // `SpriteT.ignoreFog`: drawn fully live, so neither visibility walk
+        // below runs for it.
+        bool spriteIgnoreFog = (spriteFlags & SPRITE_FLAG_IGNORE_FOG) != 0u;
         float spriteOpacity = v_spriteFog.x;
         float spriteVisibility = v_spriteFog.y;
         float spriteFogAlpha = v_spriteFog.z;
@@ -1335,7 +1345,7 @@ void main() {
         // raycasts, so it is cheap per fragment, and spriteVisibility is
         // deliberately the pure-geometry term for it to build on.
         float fogVis = 1.0;
-        if(u_visNumShapes > 0) {
+        if(u_visNumShapes > 0 && !spriteIgnoreFog) {
             // EXACTLY what terrain computes, at this fragment's ground point:
             // radial falloff AND line of sight, per fragment, plus the same
             // light-influence boost (computeVisibility applies it itself, so it
@@ -1478,7 +1488,7 @@ void main() {
         // is never skipped and never replaced by a phantom, just filtered --
         // faded while in range but unseen, fading to hiddenStyle's opacity (0
         // by default, so to transparency) as it leaves range altogether.
-        float spriteZone = u_fogUseExplored ? 1.0 : computeRadialZone(v_spriteGroundPos, floor(v_spriteGroundPos / u_cellSize));
+        float spriteZone = (u_fogUseExplored || spriteIgnoreFog) ? 1.0 : computeRadialZone(v_spriteGroundPos, floor(v_spriteGroundPos / u_cellSize));
         float styleSaturation = mix(u_fogHiddenSaturation, u_fogFadedSaturation, spriteZone);
         vec3 styleTint = mix(u_fogHiddenTint, u_fogFadedTint, spriteZone);
         float styleOpacity = mix(u_fogHiddenOpacity, u_fogFadedOpacity, spriteZone);

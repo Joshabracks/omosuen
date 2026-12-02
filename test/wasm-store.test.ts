@@ -15,7 +15,11 @@ import {
   cellStoreFlush,
   cellStoreDump,
 } from '../src/component/camera/render/wasm';
-import { packCell, unpackCell } from '../src/component/cell-map/types';
+import {
+  packCell,
+  packedCellIgnoresFog,
+  unpackCell,
+} from '../src/component/cell-map/types';
 import { buildRenderWasm } from '../build-tools/wasm.mjs';
 
 function makeRng(seed: number): () => number {
@@ -132,15 +136,57 @@ function highBitCheck(): void {
     throw new Error('unpackCell invented cullsNeighborFaces');
   }
 
+  // Bit 31, `ignoreFog`. The same three properties as bit 30, plus one of its
+  // own: `1 << 31` is a NEGATIVE int32 in JS, and a negative packed word would
+  // not compare equal to the same word read back out of a Uint32Array.
+  const fogged = packCell({
+    materialIndex: 0xabc,
+    shapeIndex: 0,
+    emissionIntensity: 0,
+    visible: false,
+    ignoreFog: true,
+  });
+  if (fogged < 0) throw new Error('packCell returned a negative word');
+  if (fogged >>> 31 !== 1) throw new Error('packCell did not set bit 31');
+  if (plain >>> 31 !== 0) throw new Error('packCell set bit 31 unasked');
+  if (plain !== fogged - 0x80000000) {
+    throw new Error('unmarked cell is not the fog-ignoring cell minus bit 31');
+  }
+  if (unpackCell(fogged).ignoreFog !== true) {
+    throw new Error('unpackCell lost ignoreFog');
+  }
+  if (unpackCell(plain).ignoreFog !== false) {
+    throw new Error('unpackCell invented ignoreFog');
+  }
+  if (unpackCell(fogged).cullsNeighborFaces !== false) {
+    throw new Error('ignoreFog leaked into cullsNeighborFaces');
+  }
+  // The unpack-free test deferred presentation uses, on both a packed word and
+  // one read back from the store (which arrives through `>>> 0`).
+  if (!packedCellIgnoresFog(fogged) || packedCellIgnoresFog(plain)) {
+    throw new Error('packedCellIgnoresFog disagrees with packCell');
+  }
+  if (packedCellIgnoresFog(marked)) {
+    throw new Error('packedCellIgnoresFog read bit 30');
+  }
+  if (new Uint32Array([fogged])[0] !== fogged) {
+    throw new Error('a fog-ignoring word does not survive a Uint32Array');
+  }
+
   const d: Dims = { x: 4, y: 1, z: 1 };
-  const oracle = new Uint32Array([marked, plain, marked, 0xffffffff]);
+  const oracle = new Uint32Array([marked, plain, fogged, 0xffffffff]);
   loadCellStore(oracle, 4, d.x, d.y, d.z);
   verifyAll(d, oracle, 'high-bit after load');
   cellStoreSet(1, 0, 0, marked);
   oracle[1] = marked;
+  cellStoreSet(0, 0, 0, fogged);
+  oracle[0] = fogged;
   verifyAll(d, oracle, 'high-bit after set');
   cellStoreFlush();
   verifyAll(d, oracle, 'high-bit after flush');
+  if (!packedCellIgnoresFog(cellStoreGet(0, 0, 0))) {
+    throw new Error('ignoreFog did not survive the store');
+  }
 }
 
 async function main(): Promise<void> {

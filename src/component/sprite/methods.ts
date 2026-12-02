@@ -31,6 +31,7 @@ export interface SpriteMethods extends ComponentMethods {
   setEmissionColor: (sprite: SpriteT, r: number, g: number, b: number) => void;
   getEmissionColor: (sprite: SpriteT) => Vector3D;
   setTrackedByFog: (sprite: SpriteT, tracked: boolean) => void;
+  setIgnoreFog: (sprite: SpriteT, ignore: boolean) => void;
 }
 
 export const Sprite: SpriteMethods = {
@@ -241,6 +242,17 @@ export const Sprite: SpriteMethods = {
    */
   setTrackedByFog(sprite: SpriteT, tracked: boolean) {
     sprite.trackedByFog = tracked;
+  },
+
+  /**
+   * Draws this sprite fully live regardless of fog-of-war (or stops doing
+   * so) -- see `SpriteT.ignoreFog`'s doc comment.
+   *
+   * @param sprite - The sprite component
+   * @param ignore - true to draw the sprite untouched by fog
+   */
+  setIgnoreFog(sprite: SpriteT, ignore: boolean) {
+    sprite.ignoreFog = ignore;
   },
 
   /**

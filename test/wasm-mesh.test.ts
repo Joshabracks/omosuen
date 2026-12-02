@@ -730,6 +730,137 @@ function cullNeighborsCheck(): number {
   return fails;
 }
 
+/**
+ * `CellData.ignoreFog` reaches the GPU on the vertex emission float: a flagged
+ * cell's vertices carry `emission + 2`, which unified.vert decodes. Emission
+ * proper is 0..1, so the two ranges cannot collide.
+ *
+ * Three things are pinned, on every mesher path that emits vertices:
+ *   - a flagged cell's vertices are all at or above 2, an unflagged one's all
+ *     at or below 1 (the bit is read, and only where it is set);
+ *   - the glow underneath survives the encoding;
+ *   - the greedy mesher does not merge a flagged face with an unflagged one of
+ *     the same material, which would spread the flag across the merged quad.
+ */
+function ignoreFogCheck(): number {
+  let fails = 0;
+  const EMISSION_OFFSET = 9; // pos3 + normal3 + origPos3, then emission
+  const fail = (msg: string): void => {
+    console.error(`  ✗ ignore-fog: ${msg}`);
+    fails++;
+  };
+
+  clearCustomShapes();
+  setMeshCellSize(1, 1, 1);
+  setMeshEdgeOccludes(false);
+
+  const cell = (ignoreFog: boolean, emissionIntensity = 0, shapeIndex = 1) =>
+    packCell({
+      materialIndex: 0,
+      shapeIndex,
+      emissionIntensity,
+      visible: true,
+      ignoreFog,
+    });
+  const emissions = (r: ChunkMeshResult): number[] => {
+    const out: number[] = [];
+    if (!r.vertices) return out;
+    for (let i = EMISSION_OFFSET; i < r.vertices.length; i += r.stride) {
+      out.push(r.vertices[i]);
+    }
+    return out;
+  };
+  const load = (cells: number[]): void => {
+    const packed = new Array3D<number>(new Vector3D(cells.length, 1, 1));
+    cells.forEach((c, i) => packed.indexSet(i, c));
+    loadCellStore(packed.value, cells.length, cells.length, 1, 1);
+  };
+  const smoothed = (cells: number[]): ChunkMeshResult => {
+    load(cells);
+    const weights = new Array3D<number>(new Vector3D(cells.length, 1, 1));
+    setMeshSmoothing(weights.value, cells.length, 4, 0);
+    return buildChunkMeshSmoothedWasm(0, 0, 0);
+  };
+
+  // Greedy cubes.
+  load([cell(false)]);
+  const plain = emissions(buildChunkMeshWasm(0, 0, 0));
+  load([cell(true)]);
+  const flagged = emissions(buildChunkMeshWasm(0, 0, 0));
+  if (plain.length === 0 || !plain.every((e) => e === 0)) {
+    fail(`an unflagged cube should emit emission 0, got ${plain.slice(0, 4)}`);
+  }
+  if (flagged.length !== plain.length || !flagged.every((e) => e === 2)) {
+    fail(`a flagged cube should emit emission 2, got ${flagged.slice(0, 4)}`);
+  }
+
+  // The glow rides underneath: 31/31 = 1, so a flagged full-glow cube is 3.
+  load([cell(true, 31)]);
+  const glowing = emissions(buildChunkMeshWasm(0, 0, 0));
+  if (!glowing.every((e) => e === 3)) {
+    fail(`flagged + full emission should emit 3, got ${glowing.slice(0, 4)}`);
+  }
+
+  // No merge across the flag: two same-material cubes side by side are one
+  // quad per long face when they match, and must stay separate when they don't.
+  load([cell(false), cell(false)]);
+  const mergedQuads = (buildChunkMeshWasm(0, 0, 0).indices?.length ?? 0) / 6;
+  load([cell(false), cell(true)]);
+  const mixed = buildChunkMeshWasm(0, 0, 0);
+  const mixedQuads = (mixed.indices?.length ?? 0) / 6;
+  if (mixedQuads <= mergedQuads) {
+    fail(
+      `a flagged and an unflagged cube merged (${mixedQuads} quads vs ${mergedQuads} for a matching pair)`,
+    );
+  }
+  const mixedEmissions = emissions(mixed);
+  if (!mixedEmissions.includes(0) || !mixedEmissions.includes(2)) {
+    fail('a mixed pair should emit both flagged and unflagged vertices');
+  }
+  if (mixedEmissions.some((e) => e !== 0 && e !== 2)) {
+    fail('a mixed pair emitted a blended emission value');
+  }
+
+  // Smoothed cubes: a different emit site sharing the same encoding.
+  const smoothPlain = emissions(smoothed([cell(false)]));
+  const smoothFlagged = emissions(smoothed([cell(true)]));
+  if (smoothPlain.length === 0 || !smoothPlain.every((e) => e === 0)) {
+    fail('smoothed path: an unflagged cube should emit emission 0');
+  }
+  if (!smoothFlagged.every((e) => e === 2)) {
+    fail('smoothed path: a flagged cube should emit emission 2');
+  }
+
+  // Custom shapes, greedy and smoothed: two more emit sites.
+  const cube = uvCubeMesh();
+  setCustomShape(2, cube.vertices, cube.indices, cube.uvs);
+  load([cell(true, 0, 2)]);
+  const shapeFlagged = emissions(buildChunkMeshWasm(0, 0, 0));
+  load([cell(false, 0, 2)]);
+  const shapePlain = emissions(buildChunkMeshWasm(0, 0, 0));
+  if (shapeFlagged.length === 0 || !shapeFlagged.every((e) => e === 2)) {
+    fail('custom-shape path: a flagged shape should emit emission 2');
+  }
+  if (!shapePlain.every((e) => e === 0)) {
+    fail('custom-shape path: an unflagged shape should emit emission 0');
+  }
+  const shapeSmoothFlagged = emissions(smoothed([cell(true, 0, 2)]));
+  if (
+    shapeSmoothFlagged.length === 0 ||
+    !shapeSmoothFlagged.every((e) => e === 2)
+  ) {
+    fail('smoothed custom-shape path: a flagged shape should emit emission 2');
+  }
+
+  clearCustomShapes();
+  if (fails === 0) {
+    console.log(
+      '  ✓ ignore-fog: flag rides the vertex emission float on all four emit paths, no merge across it',
+    );
+  }
+  return fails;
+}
+
 async function main(): Promise<void> {
   await initRenderWasm(buildRenderWasm());
 
@@ -781,6 +912,7 @@ async function main(): Promise<void> {
   failed += coverageCheck();
   failed += edgeOccludesCheck();
   failed += cullNeighborsCheck();
+  failed += ignoreFogCheck();
 
   if (missing > 0) {
     console.log(

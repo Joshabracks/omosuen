@@ -341,6 +341,14 @@ function disposeFadedPhantoms(): void {
       (faded ??= []).push(phantomId);
       continue;
     }
+    // Its sprite now ignores fog (`SpriteT.ignoreFog`) and draws live wherever
+    // it is, so a "last seen here" stand-in for it is simply wrong. Dropped at
+    // once rather than dissolved: there is nothing to cross-fade with, and
+    // waiting for vision to reach the spot could leave it standing forever.
+    if (entry.ownerSprite?.ignoreFog === true) {
+      (faded ??= []).push(phantomId);
+      continue;
+    }
     // Not "alpha reached zero" -- a COVERED phantom now holds solid at 1 and
     // would never qualify. It is spent when the sprite over it is fully opaque.
     const ownerId = phantomOwner.get(phantomId);
@@ -1461,7 +1469,11 @@ export const FogOfWar: FogOfWarMethods = {
         // (untracked), or leave a phantom drawing alongside one that renders
         // live regardless of status (self-lit). Fail visible instead, the same
         // direction `spritePresence` and `isWorldCellObserved` fail.
-        if (s.trackedByFog !== true || index.selfLit[i]) {
+        if (
+          s.trackedByFog !== true ||
+          s.ignoreFog === true ||
+          index.selfLit[i]
+        ) {
           s._fowStatus = 'visible';
           continue;
         }

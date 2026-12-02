@@ -313,6 +313,12 @@ silhouette, material-driven specular and emission. *Unique: one per parent nexus
   position. Set `false` to opt a sprite out entirely (hidden outright outside live vision, no
   memory tier) — there's rarely a reason to, since UI sprites don't go through this render path
   at all. Set via `setTrackedByFog(tracked)`.
+- `ignoreFog?: boolean` (default `false`) — draw this sprite fully live regardless of
+  fog-of-war. Rendering only: it is not a vision source and reveals nothing around it. Fog never
+  hides it, restyles it or leaves a phantom for it. Unlike `trackedByFog: false`, which only
+  opts out of the hide/remember lifecycle, this leaves the sprite untouched by fog altogether.
+  Setting it disposes any phantom the sprite had already left; clearing it while the sprite is
+  out of sight leaves a memory where it stood. Set via `setIgnoreFog(ignore)`.
 - `_fowStatus: 'unseen' | 'visible' | 'obscured' | 'phantom'` — read-only, engine-managed by
   `fog-of-war`'s update (never set directly). `'unseen'` (the default) means never yet confirmed
   live-visible — renders normally, same as `'visible'`, until actually seen at least once;
@@ -452,6 +458,17 @@ is no separate per-vision-source or per-sprite update loop to configure. A sprit
 (`trackedByFog: false`) is simply hidden outright outside live vision — matching "memory shows
 what the terrain looked like, not current entity state." Sprite memory (the phantom stand-ins)
 is session-only and does **not** persist through save/load, unlike terrain memory.
+
+**Drawing through fog.** Two flags make one thing draw live regardless of fog and change nothing
+else: `CellData.ignoreFog` for a cell (set with `setCellData`, `setCells` or
+`cellMap.setIgnoreFog(coords, ignore)`) and `sprite.ignoreFog` for a sprite. Neither is an
+observation — nothing is marked explored, the ground and sprites around the flagged thing stay
+fogged, and solidity, line of sight and pathing are unaffected. A cell write that sets the flag,
+or that overwrites a flagged cell, is always shown immediately rather than held back until
+somebody sees the cell, so a preview stamped into unseen terrain appears at once and disappears
+at once when erased. One edge to know: stamping a flagged cell over a cell whose real change is
+still hidden reveals that one cell's change. The cell flag uses the last free bit of the packed
+cell word, and it survives save/load with the rest of the cell data.
 
 **`texture-map`** — Maps a source image into frame definitions for atlas packing.
 - `textureMapKey: string` (**required**), `filePath: string` (**required**)

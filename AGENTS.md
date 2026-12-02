@@ -197,6 +197,21 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   shape**, vision source *or* volume, at every gate: shader `u_visNumShapes`, render-cell-maps,
   render-sprites, and fog-of-war's `update` bail. A consumer cap (`fogOfWar.maxVisibilityShapes`)
   limits rendering only, never exploration.
+- **`ignoreFog` means "draw this regardless of fog", and nothing else.** `CellData.ignoreFog`
+  and `SpriteT.ignoreFog` are rendering-only: neither is an observation, so nothing is marked
+  explored, nothing nearby is revealed, and the visibility-shape store, the bins and the sweep
+  predicates do not know they exist. Don't route either through `computeFogVisibility` /
+  `isVisibleFrom`. The cell flag is bit 31 of the packed cell word, which is now **full** —
+  a new per-cell boolean means shrinking a field or adding an `AuxiliaryChannel`. `packCell`
+  returns the word through `>>> 0` because bit 31 makes the raw bitwise result negative; keep
+  it unsigned. The mesher carries the flag to the shader on the existing per-vertex emission
+  float (`emission + 2.0`, decoded in `unified.vert`), so the vertex stride is unchanged, and it
+  is part of the greedy merge key so a flagged face never merges with an unflagged one. A cell
+  write that sets the flag or overwrites a flagged cell bypasses deferred presentation
+  (`deferCellWriteIfUnobserved` checks both the incoming and the stored word — checking only
+  the new one would defer the erase and leave a preview stuck on screen). A flagged sprite is
+  held at `_fowStatus: 'visible'` by the sweep so that clearing the flag out of sight leaves a
+  memory; `test:fog` and `test:wasm-mesh` pin both halves.
 - **Sprites are drawn instanced; nothing per-sprite is a uniform.** `renderSprites`
   (`src/component/camera/render/render-sprites.ts`) writes one fixed-size record per drawn sprite
   into an RGBA32F data texture and issues one `drawArraysInstanced` per *batch* (a run of

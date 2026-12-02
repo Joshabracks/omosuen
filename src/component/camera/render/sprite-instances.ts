@@ -49,6 +49,8 @@ export const SPRITE_FLAG_NORMAL = 2;
 export const SPRITE_FLAG_EMISSION = 4;
 export const SPRITE_FLAG_MATERIAL = 8;
 export const SPRITE_FLAG_SILHOUETTE = 16;
+/** `SpriteT.ignoreFog`: the fragment shader skips fog for this instance. */
+export const SPRITE_FLAG_IGNORE_FOG = 32;
 /** The palette entry count sits above the flag byte. */
 export const SPRITE_PALETTE_COUNT_SHIFT = 8;
 

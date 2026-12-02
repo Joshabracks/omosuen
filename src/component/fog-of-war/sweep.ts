@@ -646,6 +646,17 @@ export function sweepFogOfWar(
       continue;
     }
 
+    // `SpriteT.ignoreFog`: fog neither hides nor remembers this sprite, so it
+    // is held at `'visible'` rather than left wherever it was. That is what
+    // makes clearing the flag behave: the player was watching the sprite up to
+    // that moment, so if it is out of sight when the flag goes, the ordinary
+    // `'visible'` -> not-visible edge below leaves a memory where it stood.
+    // Checked before `trackedByFog` so the two options do not interact.
+    if (sprite.ignoreFog === true) {
+      if (status !== 'visible') sprite._fowStatus = 'visible';
+      continue;
+    }
+
     // Cheapest rejects first: both of these are plain field reads, whereas
     // everything below reaches into the transform and the solidity mask.
     if (sprite.trackedByFog !== true) continue;

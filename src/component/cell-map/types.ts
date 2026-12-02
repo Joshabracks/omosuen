@@ -183,6 +183,22 @@ export interface CellData {
    * Sharp tool: set mid-map it will happily remove faces and leave a hole.
    */
   cullsNeighborFaces?: boolean;
+
+  /**
+   * Draw this cell live regardless of fog-of-war. Default false.
+   *
+   * RENDERING ONLY, and only this cell's own faces. It is not an observation:
+   * the cell is not marked explored, nothing around it is revealed, sprites
+   * standing in it are unaffected, and solidity, line of sight and pathing
+   * read it exactly as before. Clearing the flag returns the cell to ordinary
+   * fog.
+   *
+   * A write that sets the flag, or that overwrites a flagged cell, is always
+   * presented immediately -- fog's deferred presentation never holds it back.
+   * So a preview stamped into unseen terrain appears at once and disappears at
+   * once when erased.
+   */
+  ignoreFog?: boolean;
 }
 
 /**
@@ -195,25 +211,42 @@ export function createDefaultCellData(): CellData {
     emissionIntensity: 0,
     visible: true,
     cullsNeighborFaces: false,
+    ignoreFog: false,
   };
+}
+
+/** Bit 31 of the packed word: `CellData.ignoreFog`. */
+export const CELL_IGNORE_FOG_BIT = 0x80000000;
+
+/** Whether a packed cell word carries `ignoreFog`, without unpacking it. */
+export function packedCellIgnoresFog(packed: number): boolean {
+  return packed >>> 31 === 1;
 }
 
 /**
  * Packs CellData into a single 32-bit integer
  * Bit layout:
- * [material(12) | shape(12) | emission(5) | visible(1) | cullsNeighborFaces(1) | reserved(1)]
+ * [material(12) | shape(12) | emission(5) | visible(1) | cullsNeighborFaces(1) | ignoreFog(1)]
+ *
+ * The word is FULL: there is no reserved bit left.
  *
  * This is the single boundary between CellData and the packed word the WASM
  * store holds, so anything added here rides the store, cold storage, window
  * shifts and saves without further work.
+ *
+ * Always returned UNSIGNED (`>>> 0`). Bit 31 makes the bitwise result a
+ * negative int32, which would not compare equal to the same word read back
+ * from a Uint32Array or from `cellStoreGet`.
  */
 export function packCell(data: CellData): number {
   return (
-    (data.materialIndex & 0xfff) |
-    ((data.shapeIndex & 0xfff) << 12) |
-    ((data.emissionIntensity & 0x1f) << 24) |
-    ((data.visible ? 1 : 0) << 29) |
-    ((data.cullsNeighborFaces ? 1 : 0) << 30)
+    ((data.materialIndex & 0xfff) |
+      ((data.shapeIndex & 0xfff) << 12) |
+      ((data.emissionIntensity & 0x1f) << 24) |
+      ((data.visible ? 1 : 0) << 29) |
+      ((data.cullsNeighborFaces ? 1 : 0) << 30) |
+      ((data.ignoreFog ? 1 : 0) << 31)) >>>
+    0
   );
 }
 
@@ -227,6 +260,7 @@ export function unpackCell(packed: number): CellData {
     emissionIntensity: (packed >> 24) & 0x1f,
     visible: ((packed >> 29) & 0x1) === 1,
     cullsNeighborFaces: ((packed >> 30) & 0x1) === 1,
+    ignoreFog: packed >>> 31 === 1,
   };
 }
 

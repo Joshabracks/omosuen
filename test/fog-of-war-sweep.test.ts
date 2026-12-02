@@ -75,7 +75,11 @@ function entity(
   y: number,
   z: number,
   status: 'unseen' | 'visible' | 'obscuring' | 'obscured' | 'phantom',
-  opts: { trackedByFog?: boolean; disposed?: boolean } = {},
+  opts: {
+    trackedByFog?: boolean;
+    disposed?: boolean;
+    ignoreFog?: boolean;
+  } = {},
 ): Entity {
   const nexus = {
     id: nextId++,
@@ -97,6 +101,7 @@ function entity(
     type: 'sprite',
     _fowStatus: status,
     trackedByFog: opts.trackedByFog ?? true,
+    ignoreFog: opts.ignoreFog ?? false,
     _disposed: opts.disposed ?? false,
   } as unknown as SpriteT;
   return { nexus, transform, sprite };
@@ -1326,6 +1331,74 @@ console.log('\nzone selector');
   check(
     'out of range is the hidden zone: both 0',
     computeFogVisibility(far, tiny, emptyMask(), CELL_DIMS, WINDOW_ORIGIN, CELL_SIZE) === 0,
+  );
+}
+
+// `SpriteT.ignoreFog`: fog neither hides nor remembers the sprite. The sweep
+// holds it at 'visible' whatever the sources say, so it never produces a
+// phantom while flagged -- and so that clearing the flag out of sight takes the
+// ordinary 'visible' -> not-visible edge and DOES leave a memory.
+{
+  const far = [source(1.5, 0.5, 1.5, 1, 0)]; // nowhere near the sprite
+
+  for (const start of ['unseen', 'visible', 'obscuring', 'obscured'] as const) {
+    const e = entity(7.5, 0.5, 7.5, start, { ignoreFog: true });
+    const r = run(buildIndex([{ e }]), far, emptyMask());
+    check(
+      `ignoreFog: an out-of-sight sprite starting '${start}' is held 'visible'`,
+      e.sprite._fowStatus === 'visible' && r.newlyObscured.length === 0,
+      `status=${e.sprite._fowStatus} obscured=${r.newlyObscured.length}`,
+    );
+  }
+
+  // The control: the same sprite without the flag is obscured from there.
+  const plain = entity(7.5, 0.5, 7.5, 'visible');
+  const plainRun = run(buildIndex([{ e: plain }]), far, emptyMask());
+  check(
+    'ignoreFog: the fixture is discriminating (unflagged, it is obscured)',
+    plain.sprite._fowStatus === 'obscuring' &&
+      plainRun.newlyObscured.length === 1,
+    `status=${plain.sprite._fowStatus}`,
+  );
+
+  // Clearing the flag while out of sight leaves a memory behind.
+  const cleared = entity(7.5, 0.5, 7.5, 'unseen', { ignoreFog: true });
+  run(buildIndex([{ e: cleared }]), far, emptyMask());
+  (cleared.sprite as { ignoreFog: boolean }).ignoreFog = false;
+  const clearedRun = run(buildIndex([{ e: cleared }]), far, emptyMask());
+  check(
+    'ignoreFog: clearing it out of sight takes the visible -> obscuring edge',
+    cleared.sprite._fowStatus === 'obscuring' &&
+      clearedRun.newlyObscured.length === 1,
+    `status=${cleared.sprite._fowStatus}`,
+  );
+
+  // It does not win over `trackedByFog: false` in the other direction either:
+  // a flagged sprite is handled before that guard, so the two do not interact.
+  const untracked = entity(7.5, 0.5, 7.5, 'unseen', {
+    ignoreFog: true,
+    trackedByFog: false,
+  });
+  run(buildIndex([{ e: untracked }]), far, emptyMask());
+  check(
+    'ignoreFog: applies whether or not the sprite is tracked',
+    untracked.sprite._fowStatus === 'visible',
+  );
+
+  // A phantom is never treated as a flagged sprite, even if the field is set.
+  const ghost = entity(7.5, 0.5, 7.5, 'phantom', { ignoreFog: true });
+  run(buildIndex([{ e: ghost }]), far, emptyMask());
+  check(
+    'ignoreFog: a phantom keeps its own status',
+    ghost.sprite._fowStatus === 'phantom',
+  );
+
+  // render-sprites passes `tracked && !ignoreFog` as the tracked argument.
+  check(
+    "ignoreFog: fogDrawKind draws it 'live' from every non-phantom status",
+    (['unseen', 'visible', 'obscuring', 'obscured'] as const).every(
+      (s) => fogDrawKind(s, false, false, true) === 'live',
+    ),
   );
 }
 

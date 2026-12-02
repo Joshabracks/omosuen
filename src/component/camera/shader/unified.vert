@@ -61,6 +61,8 @@ out vec3 v_origWorldPos;
 out vec3 v_spriteGroundPos;
 out float v_emission;
 flat out vec3 v_trueFaceDir;
+// 1.0 when this cell face belongs to a `CellData.ignoreFog` cell (cells only).
+flat out float v_cellIgnoreFog;
 // Per-sprite values the fragment shader needs on every fragment, forwarded
 // flat from the instance record (sprite mode only; zero in cell mode). The
 // rarely-needed rest (normal/emission/material UV rects, silhouette colour)
@@ -161,7 +163,13 @@ void main() {
         // world-space.
         v_origWorldPos = a_origPosition;
         v_spriteGroundPos = a_origPosition;
-        v_emission = a_emission;
+        // The mesher adds 2.0 to the emission float of a cell that ignores fog
+        // (IGNORE_FOG_EMISSION_OFFSET in the render crate); emission proper is
+        // 0..1. Every vertex of a face carries the same value, so the flat
+        // varying is exact whichever vertex provokes.
+        bool cellIgnoresFog = a_emission >= 1.5;
+        v_cellIgnoreFog = cellIgnoresFog ? 1.0 : 0.0;
+        v_emission = cellIgnoresFog ? a_emission - 2.0 : a_emission;
         v_trueFaceDir = a_trueFaceDir;
         v_spriteUvBounds = vec4(0.0);
         v_spriteTint = vec4(0.0);
@@ -317,6 +325,7 @@ void main() {
         v_origWorldPos = spritePosition;
         v_screenPos = viewPos;
         v_emission = 0.0;  // Sprites have no per-vertex cell emission
+        v_cellIgnoreFog = 0.0;  // Cells only; a sprite's flag is SPRITE_FLAG_IGNORE_FOG
         v_trueFaceDir = vec3(0.0, 1.0, 0.0);  // Unused (cell-highlight-only); kept for interface symmetry
     }
 }

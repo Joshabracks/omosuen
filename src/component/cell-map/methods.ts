@@ -21,12 +21,17 @@ import {
   Mesh,
   ChunkMesh,
   packCell,
+  packedCellIgnoresFog,
   unpackCell,
 } from './types';
 import type { RaycastHit, SurfaceHit, RaycastOptions } from './types';
 import type { ChunkCoord } from './window';
 import { markChunksDirty, markChunkAndNeighborsDirty } from './mesh-builder';
-import { deferCellWriteIfUnobserved } from './deferred-presentation';
+import {
+  deferCellWriteIfUnobserved,
+  deferredCellCount,
+  presentCellNow,
+} from './deferred-presentation';
 import {
   decodeExploredChunk,
   encodeExploredChunk,
@@ -210,6 +215,16 @@ export interface CellMapMethods extends ComponentMethods {
     component: CellMapT,
     coordinates: Vector3D,
     intensity: number,
+  ) => void;
+
+  /**
+   * Set only `CellData.ignoreFog` for a cell: draw it live regardless of
+   * fog-of-war, changing nothing else. See that field's doc comment.
+   */
+  setIgnoreFog: (
+    component: CellMapT,
+    coordinates: Vector3D,
+    ignore: boolean,
   ) => void;
 
   /**
@@ -544,6 +559,7 @@ export const CellMap: CellMapMethods = {
       // Rebuilt field by field rather than spread, so anything added to
       // CellData has to be listed here or it is silently dropped on write.
       cullsNeighborFaces: data.cullsNeighborFaces,
+      ignoreFog: data.ignoreFog,
     };
 
     const packed = packCell(clamped);
@@ -554,7 +570,9 @@ export const CellMap: CellMapMethods = {
     // itself still goes through unconditionally -- the store stays
     // authoritative for gameplay, line-of-sight and collision, and only the
     // MESH lags. See deferred-presentation.ts. No-op when fog isn't running.
-    const deferred = deferCellWriteIfUnobserved(component, coordinates);
+    // A write that sets `ignoreFog`, or replaces a cell that had it, is never
+    // deferred -- the callee decides that from `packed` and the stored word.
+    const deferred = deferCellWriteIfUnobserved(component, coordinates, packed);
 
     component.window.setCell(
       coordinates.x,
@@ -599,6 +617,16 @@ export const CellMap: CellMapMethods = {
   ): void => {
     const current = CellMap.getCellData(component, coordinates);
     current.emissionIntensity = Math.max(0, Math.min(0x1f, intensity));
+    CellMap.setCellData(component, coordinates, current);
+  },
+
+  setIgnoreFog: (
+    component: CellMapT,
+    coordinates: Vector3D,
+    ignore: boolean,
+  ): void => {
+    const current = CellMap.getCellData(component, coordinates);
+    current.ignoreFog = ignore;
     CellMap.setCellData(component, coordinates, current);
   },
 
@@ -1204,6 +1232,7 @@ export const CellMap: CellMapMethods = {
         value: number;
       }[] = [];
       let processed = 0;
+      const trackDeferred = deferredCellCount() > 0;
       while (pending.cursor < pending.entries.length) {
         if (processed > 0 && performance.now() > deadline) break;
         const entry = pending.entries[pending.cursor];
@@ -1219,12 +1248,20 @@ export const CellMap: CellMapMethods = {
           // CellData field by field, so anything added to the type is silently
           // dropped here until it is named.
           cullsNeighborFaces: entry.data.cullsNeighborFaces,
+          ignoreFog: entry.data.ignoreFog,
         };
+        const value = packCell(clamped);
+        // This path never defers, but a cell hidden by an EARLIER deferred
+        // write would keep meshing as its remembered value, over the top of
+        // what was just written. A fog-ignoring cell must show regardless.
+        if (trackDeferred && packedCellIgnoresFog(value)) {
+          presentCellNow(component, entry.x, entry.y, entry.z);
+        }
         batch.push({
           worldX: entry.x,
           worldY: entry.y,
           worldZ: entry.z,
-          value: packCell(clamped),
+          value,
         });
         const { x: csx, y: csy, z: csz } = component.chunkSize;
         const cx = Math.floor(entry.x / csx);

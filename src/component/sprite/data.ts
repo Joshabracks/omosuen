@@ -151,6 +151,24 @@ export interface SpriteT
   trackedByFog: boolean;
 
   /**
+   * Draw this sprite fully live regardless of fog-of-war. Default false.
+   *
+   * RENDERING ONLY. The sprite is not a vision source and reveals nothing:
+   * terrain and other sprites around it are fogged exactly as before. Fog
+   * never hides it, never restyles it and never leaves a phantom for it. It is
+   * still depth-tested against terrain as usual.
+   *
+   * Different from `trackedByFog: false`, which only opts out of the
+   * hide/remember lifecycle -- such a sprite is still drawn in the fog style
+   * while out of sight. This one is untouched by fog altogether.
+   *
+   * Setting it disposes any phantom this sprite had already left behind.
+   * Clearing it while the sprite is out of sight leaves a memory where it
+   * stood, since the player was watching it up to that moment.
+   */
+  ignoreFog: boolean;
+
+  /**
    * Runtime-only fog-of-war state, driven entirely by fog-of-war's update()
    * (src/component/fog-of-war/methods.ts) — never set by application code,
    * never serialized.
@@ -208,6 +226,7 @@ export interface SpriteOptions extends ComponentOptions {
   emissionIntensity?: number;
   emissionColor?: Vector3D;
   trackedByFog?: boolean;
+  ignoreFog?: boolean;
   /** Runtime-only; see `SpriteT._fowStatus`. Only fog-of-war's own update() should ever pass this. */
   _fowStatus?: 'unseen' | 'visible' | 'obscuring' | 'obscured' | 'phantom';
 }
@@ -253,6 +272,7 @@ export function builder(options: SpriteOptions): SpriteT {
     emissionIntensity: Math.max(0, Math.min(1, options.emissionIntensity ?? 0)),
     emissionColor: options.emissionColor ?? new Vector3D(0, 0, 0),
     trackedByFog: options.trackedByFog ?? true,
+    ignoreFog: options.ignoreFog ?? false,
     _fowStatus: options._fowStatus ?? 'unseen',
   };
 
@@ -315,6 +335,7 @@ function serialize(component: ComponentData): any {
       z: s.emissionColor.z,
     },
     trackedByFog: s.trackedByFog,
+    ignoreFog: s.ignoreFog,
   };
 }
 
@@ -354,6 +375,7 @@ function deserialize(data: any): DeserializeResult<SpriteT> {
     emissionIntensity,
     emissionColor,
     trackedByFog,
+    ignoreFog,
   } = data;
 
   if (type !== 'sprite') {
@@ -478,6 +500,7 @@ function deserialize(data: any): DeserializeResult<SpriteT> {
       emissionIntensity: emissionIntensity as number | undefined,
       emissionColor: emissionColorVec,
       trackedByFog: trackedByFog as boolean | undefined,
+      ignoreFog: typeof ignoreFog === 'boolean' ? ignoreFog : undefined,
     }),
     errors,
   };
@@ -507,5 +530,6 @@ export const PROPERTY_ALLOWLIST: string[] = [
   'emissionIntensity',
   'emissionColor',
   'trackedByFog',
+  'ignoreFog',
   '_fowStatus',
 ];

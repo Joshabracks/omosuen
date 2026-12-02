@@ -454,7 +454,7 @@ export const COMPONENT_API: Record<string, ComponentApiDoc> = {
       ]),
       M("setCellData", "setCellData(coords, data)", "Set full cell data.", [
         A("coords", "Vector3D", "Cell grid coordinates."),
-        A("data", "CellData", "Material, shape, emission, visibility."),
+        A("data", "CellData", "Material, shape, emission, visibility, plus the optional cullsNeighborFaces and ignoreFog flags."),
       ]),
       M("setMaterial", "setMaterial(coords, index)", "Set material index.", [
         A("coords", "Vector3D", "Cell grid coordinates."),
@@ -467,6 +467,10 @@ export const COMPONENT_API: Record<string, ComponentApiDoc> = {
       M("setEmission", "setEmission(coords, intensity)", "Set emission 0–31.", [
         A("coords", "Vector3D", "Cell grid coordinates."),
         A("intensity", "number", "Emission intensity 0–31."),
+      ]),
+      M("setIgnoreFog", "setIgnoreFog(coords, ignore)", "Set CellData.ignoreFog: draw this cell live regardless of fog-of-war, changing nothing else. Not an observation — nothing is marked explored and nothing around it is revealed. A write that sets the flag, or overwrites a flagged cell, is always presented immediately.", [
+        A("coords", "Vector3D", "Cell grid coordinates."),
+        A("ignore", "boolean", "true to draw the cell regardless of fog."),
       ]),
       M("setEmissionColor", "setEmissionColor(coords, color)", "Set highlight color at a world cell coordinate; off-window writes persist via cold storage.", [
         A("coords", "Vector3D", "World cell coordinates."),
@@ -555,6 +559,7 @@ export const COMPONENT_API: Record<string, ComponentApiDoc> = {
       O("emissionIntensity", "number?", "Self-illumination dial (clamped 0–1); scales the emission texture, or albedo as a fallback when no emission texture is assigned.", "0"),
       O("emissionColor", "Vector3D?", "Flat additive RGB highlight, added independent of emissionIntensity.", "new Omosuen.Vector3D(0, 0, 0)"),
       O("trackedByFog", "boolean?", "Fog-of-war tracking gate. When true, fog-of-war's own update() spawns a frozen \"phantom\" stand-in sprite once this sprite leaves live vision, while this sprite's own update/gameplay logic keeps running unaffected. false opts out entirely (hidden outright outside live vision).", "true"),
+      O("ignoreFog", "boolean?", "Draw this sprite fully live regardless of fog-of-war. Rendering only: it is not a vision source and reveals nothing. Fog never hides it, restyles it or leaves a phantom for it. Unlike trackedByFog: false, which still draws the sprite in the fog style while out of sight.", "false"),
     ]),
     data: [
       O("textureMapKeys", "object", "Texture-map key per channel."),
@@ -570,6 +575,7 @@ export const COMPONENT_API: Record<string, ComponentApiDoc> = {
       O("emissionIntensity", "number", "Self-illumination dial, 0–1."),
       O("emissionColor", "Vector3D", "Additive RGB highlight."),
       O("trackedByFog", "boolean", "Fog-of-war tracking gate."),
+      O("ignoreFog", "boolean", "Draws the sprite fully live regardless of fog-of-war."),
       O("_fowStatus", "'unseen'|'visible'|'obscured'|'phantom'", "Read-only, driven by fog-of-war's update() — never set directly. 'unseen' (default) renders normally until actually seen once; fog-of-war never phantoms a never-seen sprite. 'obscured' means this sprite's draw is skipped this frame (its phantom stands in); 'phantom' means this sprite IS one of those stand-ins."),
     ],
     methods: [
@@ -604,6 +610,9 @@ export const COMPONENT_API: Record<string, ComponentApiDoc> = {
       M("getEmissionColor", "getEmissionColor()", "Returns a copy of the current emission color (Vector3D)."),
       M("setTrackedByFog", "setTrackedByFog(tracked)", "Opt in/out of fog-of-war tracking (see the trackedByFog option).", [
         A("tracked", "boolean", "true to let fog-of-war spawn a phantom stand-in for this sprite outside live vision."),
+      ]),
+      M("setIgnoreFog", "setIgnoreFog(ignore)", "Draw this sprite fully live regardless of fog-of-war (see the ignoreFog option).", [
+        A("ignore", "boolean", "true to draw the sprite untouched by fog."),
       ]),
     ],
   },

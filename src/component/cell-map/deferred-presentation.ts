@@ -43,6 +43,7 @@ import {
   rememberedCellCount,
 } from '../camera/render/wasm';
 import { markChunksDirty } from './mesh-builder';
+import { packedCellIgnoresFog } from './types';
 
 /**
  * Answers "can the player see this world cell right now?". Installed by
@@ -128,6 +129,7 @@ export function clearDeferredCells(component?: CellMapT): void {
 export function deferCellWriteIfUnobserved(
   component: CellMapT,
   coordinates: Vector3D,
+  nextPacked?: number,
 ): boolean {
   if (!observationPredicate) return false;
 
@@ -142,7 +144,19 @@ export function deferCellWriteIfUnobserved(
 
   const key = cellKey(coordinates.x, coordinates.y, coordinates.z);
 
-  if (observationPredicate(coordinates.x, coordinates.y, coordinates.z)) {
+  // `CellData.ignoreFog`: a cell that draws regardless of fog is presented
+  // regardless of fog too. Checked on BOTH sides of the write -- the incoming
+  // word so a preview stamped into unseen terrain appears, and the stored one
+  // so erasing it disappears. Testing only the new word would defer the erase
+  // and leave the preview on screen until somebody walked over to look.
+  const ignoresFog =
+    (nextPacked !== undefined && packedCellIgnoresFog(nextPacked)) ||
+    packedCellIgnoresFog(cellStoreGet(local.x, local.y, local.z));
+
+  if (
+    ignoresFog ||
+    observationPredicate(coordinates.x, coordinates.y, coordinates.z)
+  ) {
     // Observed: the player is watching, so show the change immediately and
     // drop any memory of an earlier hidden state at this cell.
     if (deferredCells.delete(key)) {
@@ -173,6 +187,26 @@ export function deferCellWriteIfUnobserved(
     cellStoreGet(local.x, local.y, local.z),
   );
   return true;
+}
+
+/**
+ * Drops any deferred entry at a world cell so the next remesh shows what is
+ * really there, whether or not the player can see it. A no-op for a cell that
+ * is not deferred. The caller is responsible for dirtying the chunk.
+ *
+ * For write paths that never defer themselves (`setCells`) but must still not
+ * leave an EARLIER deferred write painting remembered terrain over a cell that
+ * is now `ignoreFog`.
+ */
+export function presentCellNow(
+  component: CellMapT,
+  x: number,
+  y: number,
+  z: number,
+): void {
+  if (!deferredCells.delete(cellKey(x, y, z))) return;
+  const local = component.window.worldToLocal(x, y, z);
+  if (local) forgetRememberedCell(local.x, local.y, local.z);
 }
 
 /**

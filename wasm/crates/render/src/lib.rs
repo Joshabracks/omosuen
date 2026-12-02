@@ -15,6 +15,8 @@
 //!   bits 12..24  shapeIndex
 //!   bits 24..29  emissionIntensity
 //!   bit  29      visible
+//!   bit  30      cullsNeighborFaces
+//!   bit  31      ignoreFog
 
 use std::collections::BTreeMap;
 
@@ -82,6 +84,32 @@ fn unpack_emission_intensity(packed: u32) -> u32 {
 #[inline]
 fn unpack_emission(packed: u32) -> f32 {
     (unpack_emission_intensity(packed) as f32) / 31.0
+}
+
+/// Whether this cell draws regardless of fog-of-war (bit 31,
+/// `CellData.ignoreFog`). Rendering only: `solid_byte` and face culling never
+/// read it.
+#[inline]
+fn unpack_ignore_fog(packed: u32) -> bool {
+    (packed >> 31) & 0x1 == 1
+}
+
+/// Added to a vertex's emission float to carry `ignoreFog` to the shader.
+/// Emission proper is 0..1, so anything at or above 1.5 is a flagged cell and
+/// unified.vert subtracts this back off. Riding the existing float keeps the
+/// vertex stride (and every unflagged mesh, byte for byte) unchanged.
+const IGNORE_FOG_EMISSION_OFFSET: f32 = 2.0;
+
+/// The emission float as it is WRITTEN to a vertex: the 0..1 glow factor, plus
+/// `IGNORE_FOG_EMISSION_OFFSET` when the cell ignores fog.
+#[inline]
+fn unpack_vertex_emission(packed: u32) -> f32 {
+    let e = unpack_emission(packed);
+    if unpack_ignore_fog(packed) {
+        e + IGNORE_FOG_EMISSION_OFFSET
+    } else {
+        e
+    }
 }
 
 /// Whether the cell `packed` fully covers its face `face_i` (a FACE_DIRS index).
@@ -1229,11 +1257,14 @@ fn mesh_build_chunk_impl(cx: usize, cy: usize, cz: usize) {
                         }
 
                         if !neighbor_solid {
-                            // Combined key (material | emission<<12) so greedy runs
-                            // break on emission differences — a single glowing cell
-                            // becomes its own quad instead of merging with neighbors.
+                            // Combined key (material | emission<<12 | ignoreFog<<17)
+                            // so greedy runs break on emission differences — a
+                            // single glowing cell becomes its own quad instead of
+                            // merging with neighbors — and on ignoreFog, which is
+                            // per cell and must not spread across a merged quad.
                             mask[v * u_size + u] = unpack_material(p)
-                                | ((unpack_emission_intensity(p) as i32) << 12);
+                                | ((unpack_emission_intensity(p) as i32) << 12)
+                                | ((unpack_ignore_fog(p) as i32) << 17);
                         }
                     }
                 }
@@ -1306,7 +1337,12 @@ fn mesh_build_chunk_impl(cx: usize, cy: usize, cz: usize) {
                             material: mat & 0xfff,
                             verts,
                             normal: [dir.nx as f32, dir.ny as f32, dir.nz as f32],
-                            emission: (((mat >> 12) & 0x1f) as f32) / 31.0,
+                            emission: (((mat >> 12) & 0x1f) as f32) / 31.0
+                                + if (mat >> 17) & 0x1 == 1 {
+                                    IGNORE_FOG_EMISSION_OFFSET
+                                } else {
+                                    0.0
+                                },
                         });
                     }
                 }
@@ -1365,7 +1401,7 @@ fn mesh_build_chunk_impl(cx: usize, cy: usize, cz: usize) {
                         continue;
                     }
                     let material = unpack_material(p);
-                    let emission = unpack_emission(p);
+                    let emission = unpack_vertex_emission(p);
                     if let Some(cs) = custom_shapes.get(shape as usize) {
                         let v = &cs.verts;
                         let ind = &cs.indices;
@@ -1922,7 +1958,7 @@ fn mesh_build_chunk_smoothed_impl(cx: usize, cy: usize, cz: usize) {
                                 idx: vidx,
                                 material,
                                 interior,
-                                emission: unpack_emission(p),
+                                emission: unpack_vertex_emission(p),
                                 face_dir: [dir.nx as f32, dir.ny as f32, dir.nz as f32],
                             });
                         }
@@ -2018,7 +2054,7 @@ fn mesh_build_chunk_smoothed_impl(cx: usize, cy: usize, cz: usize) {
                                 interior,
                                 uv: tuv,
                                 has_uv,
-                                emission: unpack_emission(p),
+                                emission: unpack_vertex_emission(p),
                                 face_dir: tri_face_dir,
                             });
                             t += 3;

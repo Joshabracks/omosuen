@@ -1,6 +1,6 @@
 {
   "name": "omosuen",
-  "version": "1.7.0",
+  "version": "1.7.0m ",
   "description": "Omosuen - An axonometric game engine with an orbiting orthographic camera. Etymology: Omos (Greek: shoulder/axis) + Suen (Mesopotamian moon deity/measurement)",
   "main": "dist/omosuen.min.js",
   "types": "dist/src/index.d.ts",
@@ -23,6 +23,7 @@
     "test:wasm": "tsx test/wasm-solidity.test.ts",
     "test:wasm-store": "tsx test/wasm-store.test.ts",
     "test:wasm-mesh": "tsx test/wasm-mesh.test.ts",
+    "test:dirty-reach": "tsx test/dirty-reach.test.ts",
     "test:wasm-audio": "tsx test/wasm-audio.test.ts",
     "test:wasm-audio-harness": "tsx test/wasm-audio-harness.test.ts",
     "test:camera": "tsx test/camera-projection.test.ts",

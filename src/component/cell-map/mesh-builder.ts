@@ -1,5 +1,9 @@
 import type { CellMapT } from './data';
 import { invalidateCachedChunk } from './data';
+import {
+  forEachChunkReadingCell,
+  forEachChunkReadingChunk,
+} from './dirty-reach';
 import { isProfilingEnabled, recordComponentUpdate } from '../../loop/profile';
 import type { Mesh } from './types';
 import type { Array3Di } from '../../math';
@@ -291,17 +295,24 @@ function packFaceCover(mesh: Mesh): number {
 }
 
 /**
- * Marks chunks as dirty that contain or border the given WORLD cell
- * coordinate. Call when a cell is modified so its chunk mesh gets rebuilt.
+ * Marks dirty every chunk whose mesh reads the given WORLD cell coordinate.
+ * Call when a cell is modified so the affected chunk meshes get rebuilt.
+ * Which chunks those are depends on the mesher (`dirty-reach.ts`): greedy
+ * meshing reads only across a chunk face, so a neighbor is dirtied only when
+ * the cell sits on that face; smoothed meshing reads a margin of cells on
+ * every axis, diagonals included, so an edit near (not just on) a border also
+ * dirties the bordering and diagonal chunks. Dirtying fewer than the mesher
+ * reads leaves a seam at the border.
+ *
  * Also purges the mesh cache for the same coordinates, unconditionally -- a
  * chunk's cell data can change while it's outside the window
  * (`CellWindow.setCell`'s cold-storage path, bypassing the resident chunk
  * array entirely), so a currently-cached chunk needs the same invalidation a
  * resident one gets, or it could later be served as a stale mesh when it
- * re-enters the window. The resident dirty-marking below still no-ops if the
- * coordinate (or its window-local neighbors) are currently outside the
- * window — that part of the edit already went through the cold-storage path
- * instead of the live store, so there's no resident chunk mesh to dirty.
+ * re-enters the window. The resident dirty-marking still no-ops for a
+ * coordinate currently outside the window -- that part of the edit already
+ * went through the cold-storage path instead of the live store, so there's
+ * no resident chunk mesh to dirty.
  */
 export function markChunksDirty(
   cellMap: CellMapT,
@@ -309,122 +320,73 @@ export function markChunksDirty(
   y: number,
   z: number,
 ): void {
-  const { chunkGridSize, chunkSize, window } = cellMap;
-
-  const worldChunkX = Math.floor(x / chunkSize.x);
-  const worldChunkY = Math.floor(y / chunkSize.y);
-  const worldChunkZ = Math.floor(z / chunkSize.z);
-
-  // Position within its chunk -- origin-independent, so compute this from
-  // the world chunk coordinate before translating to window-local below.
-  const localX = x - worldChunkX * chunkSize.x;
-  const localY = y - worldChunkY * chunkSize.y;
-  const localZ = z - worldChunkZ * chunkSize.z;
-
-  // Mesh-cache invalidation: world-coordinate-based, no window-bounds guard
-  // (unlike the resident dirty-marking below) -- the whole point is covering
-  // off-window/cached chunks too. invalidateCachedChunk no-ops on a miss.
-  invalidateCachedChunk(worldChunkX, worldChunkY, worldChunkZ);
-  if (localX === 0)
-    invalidateCachedChunk(worldChunkX - 1, worldChunkY, worldChunkZ);
-  if (localX === chunkSize.x - 1)
-    invalidateCachedChunk(worldChunkX + 1, worldChunkY, worldChunkZ);
-  if (localY === 0)
-    invalidateCachedChunk(worldChunkX, worldChunkY - 1, worldChunkZ);
-  if (localY === chunkSize.y - 1)
-    invalidateCachedChunk(worldChunkX, worldChunkY + 1, worldChunkZ);
-  if (localZ === 0)
-    invalidateCachedChunk(worldChunkX, worldChunkY, worldChunkZ - 1);
-  if (localZ === chunkSize.z - 1)
-    invalidateCachedChunk(worldChunkX, worldChunkY, worldChunkZ + 1);
-
-  const origin = window.origin;
-  if (!origin) return; // no window loaded yet -- nothing resident to dirty
-
-  // Window-local chunk-grid position (cmChunks is indexed by this, not by
-  // world chunk coordinate -- see doc 09).
-  const chunkX = worldChunkX - origin.cx;
-  const chunkY = worldChunkY - origin.cy;
-  const chunkZ = worldChunkZ - origin.cz;
-
-  if (
-    chunkX < 0 ||
-    chunkX >= chunkGridSize.x ||
-    chunkY < 0 ||
-    chunkY >= chunkGridSize.y ||
-    chunkZ < 0 ||
-    chunkZ >= chunkGridSize.z
-  ) {
-    return; // outside the current window
-  }
-
-  markSingleChunkDirty(cellMap, chunkX, chunkY, chunkZ);
-
-  // Mark adjacent chunks if cell is on a chunk boundary
-  // (face culling depends on cross-chunk neighbors)
-  if (localX === 0 && chunkX > 0)
-    markSingleChunkDirty(cellMap, chunkX - 1, chunkY, chunkZ);
-  if (localX === chunkSize.x - 1 && chunkX < chunkGridSize.x - 1)
-    markSingleChunkDirty(cellMap, chunkX + 1, chunkY, chunkZ);
-  if (localY === 0 && chunkY > 0)
-    markSingleChunkDirty(cellMap, chunkX, chunkY - 1, chunkZ);
-  if (localY === chunkSize.y - 1 && chunkY < chunkGridSize.y - 1)
-    markSingleChunkDirty(cellMap, chunkX, chunkY + 1, chunkZ);
-  if (localZ === 0 && chunkZ > 0)
-    markSingleChunkDirty(cellMap, chunkX, chunkY, chunkZ - 1);
-  if (localZ === chunkSize.z - 1 && chunkZ < chunkGridSize.z - 1)
-    markSingleChunkDirty(cellMap, chunkX, chunkY, chunkZ + 1);
+  forEachChunkReadingCell(
+    x,
+    y,
+    z,
+    cellMap.chunkSize,
+    cellMap.smoothing,
+    (wcx, wcy, wcz) => markWorldChunkDirty(cellMap, wcx, wcy, wcz),
+  );
 }
 
 /**
- * Unconditionally dirties one chunk and all 6 face-adjacent neighbors --
+ * Unconditionally dirties one chunk and every chunk whose mesh can read any
+ * of its cells -- the 6 face-adjacent neighbors under greedy meshing, the
+ * full 3x3x3 neighborhood under smoothed meshing (`dirty-reach.ts`). Covers
  * both the mesh cache (via `invalidateCachedChunk`, world-coordinate-based,
  * safe for off-window/cached chunks) and, if resident, the chunk's `dirty`
- * flag. Unlike `markChunksDirty` (which only dirties a neighbor when a
- * specific edited CELL sits on that neighbor's boundary), this dirties every
- * neighbor unconditionally -- for a whole-chunk refresh/bulk-write, any face
- * could have changed. Used by `refreshChunks` and `setCells`/`advanceSetCells`.
+ * flag. Unlike `markChunksDirty` (which works from one edited CELL's
+ * position), this assumes any cell of the chunk could have changed -- for a
+ * whole-chunk refresh/bulk-write. Used by `refreshChunks` and
+ * `setCells`/`advanceSetCells`.
  */
 export function markChunkAndNeighborsDirty(
   cellMap: CellMapT,
   worldChunk: { cx: number; cy: number; cz: number },
 ): void {
-  const { chunkGridSize, window } = cellMap;
-  const { cx, cy, cz } = worldChunk;
+  forEachChunkReadingChunk(
+    worldChunk.cx,
+    worldChunk.cy,
+    worldChunk.cz,
+    cellMap.smoothing,
+    (wcx, wcy, wcz) => markWorldChunkDirty(cellMap, wcx, wcy, wcz),
+  );
+}
 
-  const neighbors: [number, number, number][] = [
-    [cx, cy, cz],
-    [cx - 1, cy, cz],
-    [cx + 1, cy, cz],
-    [cx, cy - 1, cz],
-    [cx, cy + 1, cz],
-    [cx, cy, cz - 1],
-    [cx, cy, cz + 1],
-  ];
+/**
+ * Invalidates one WORLD chunk coordinate's cached mesh (no window-bounds
+ * guard -- covering off-window/cached chunks is the point; it no-ops on a
+ * miss) and, if that chunk is resident, marks its mesh dirty.
+ */
+function markWorldChunkDirty(
+  cellMap: CellMapT,
+  wcx: number,
+  wcy: number,
+  wcz: number,
+): void {
+  invalidateCachedChunk(wcx, wcy, wcz);
 
-  for (const [wx, wy, wz] of neighbors) {
-    invalidateCachedChunk(wx, wy, wz);
-  }
-
-  const origin = window.origin;
+  const origin = cellMap.window.origin;
   if (!origin) return; // no window loaded yet -- nothing resident to dirty
 
-  for (const [wx, wy, wz] of neighbors) {
-    const lx = wx - origin.cx;
-    const ly = wy - origin.cy;
-    const lz = wz - origin.cz;
-    if (
-      lx < 0 ||
-      lx >= chunkGridSize.x ||
-      ly < 0 ||
-      ly >= chunkGridSize.y ||
-      lz < 0 ||
-      lz >= chunkGridSize.z
-    ) {
-      continue; // outside the current window
-    }
-    markSingleChunkDirty(cellMap, lx, ly, lz);
+  // Window-local chunk-grid position (the chunk array is indexed by this,
+  // not by world chunk coordinate).
+  const { chunkGridSize } = cellMap;
+  const lx = wcx - origin.cx;
+  const ly = wcy - origin.cy;
+  const lz = wcz - origin.cz;
+  if (
+    lx < 0 ||
+    lx >= chunkGridSize.x ||
+    ly < 0 ||
+    ly >= chunkGridSize.y ||
+    lz < 0 ||
+    lz >= chunkGridSize.z
+  ) {
+    return; // outside the current window
   }
+  markSingleChunkDirty(cellMap, lx, ly, lz);
 }
 
 function markSingleChunkDirty(

@@ -1330,11 +1330,12 @@ function takeCachedChunk(
 /**
  * Purges a world-chunk coordinate from the mesh cache, if present, queuing
  * its GPU buffers for cleanup same as any other eviction. A cached chunk's
- * mesh bakes in face-culling decisions against whatever neighbor data was
- * present when it was cached -- an edit to that chunk, or to a face-adjacent
- * neighbor's boundary-facing cell, can invalidate that, so `markChunksDirty`
- * calls this unconditionally (regardless of whether the coordinate is
- * currently resident) for the edited chunk and each face-adjacent neighbor.
+ * mesh bakes in whatever neighbor data it read when it was built (face
+ * culling, and under smoothing a whole margin of neighboring cells) -- an
+ * edit to that chunk, or to any neighboring cell its mesh reads, can
+ * invalidate that, so `markChunksDirty` calls this unconditionally
+ * (regardless of whether the coordinate is currently resident) for every
+ * chunk `dirty-reach.ts` says reads the edited cell.
  * No-ops cleanly on a miss.
  */
 export function invalidateCachedChunk(

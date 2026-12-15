@@ -879,7 +879,7 @@ pub extern "C" fn store_remember_has(x: usize, y: usize, z: usize) -> u32 {
 /// vision through the opening that now exists, with nothing able to reveal it).
 ///
 /// Patching in place rather than meshing from a copy is what makes the smoothed
-/// mesher's read margin work: it reads `min(smoothing, chunkSize)` cells beyond
+/// mesher's read margin work: it reads up to `smoothing + 1` cells beyond
 /// the chunk bounds, and an in-place patch keeps the whole buffer consistent
 /// without having to reason about how far outside the chunk it will reach.
 fn mesh_apply_remembered(store: &mut CellStore) -> Vec<(usize, u32)> {
@@ -1770,7 +1770,7 @@ fn compute_smooth_normals(
 
 /// Smoothed counterpart of `mesh_build_chunk` -- same remembered-cell patch,
 /// same reason it lives outside the builder. The in-place patch also covers
-/// this path's read margin (`min(smoothing, chunkSize)` cells beyond the chunk
+/// this path's read margin (up to `smoothing + 1` cells beyond the chunk
 /// bounds) for free, since the whole buffer is consistent during the build.
 #[no_mangle]
 pub extern "C" fn mesh_build_chunk_smoothed(cx: usize, cy: usize, cz: usize) {
@@ -1826,10 +1826,28 @@ fn mesh_build_chunk_smoothed_impl(cx: usize, cy: usize, cz: usize) {
         ];
         // Overlap margin is per-axis: each axis's smoothing-driven neighbor read
         // is bounded by that axis's own chunk size, not a shared scalar.
+        //
+        // `smoothing` cells is exactly enough for border vertex POSITIONS to
+        // come out the same in both chunks sharing a border: a pass carries a
+        // change one vertex further, and the outermost margin vertices (whose
+        // neighbor lists are incomplete, since the cells past them are not
+        // read) are `smoothing` hops away. Smooth NORMALS need one cell more:
+        // a border vertex's normal is built from the final positions of the
+        // vertices one hop out, which are only right if the margin extends a
+        // further cell. Without it the two chunks light their shared border
+        // differently -- a visible step at low smoothing counts.
+        //
+        // `meshReadReach` (cell-map/dirty-reach.ts) must cover this margin, or
+        // an edit near a border rebuilds one side only.
+        let margin = if normal_smoothing > 0.0 {
+            smoothing + 1
+        } else {
+            smoothing
+        };
         let overlap = [
-            smoothing.min(chunk_size[0]),
-            smoothing.min(chunk_size[1]),
-            smoothing.min(chunk_size[2]),
+            margin.min(chunk_size[0]),
+            margin.min(chunk_size[1]),
+            margin.min(chunk_size[2]),
         ];
         let o_start = [
             chunk_start[0].saturating_sub(overlap[0]),

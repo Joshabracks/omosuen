@@ -239,6 +239,24 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   own (frozen) position, independent of wherever the real entity has since moved. General lesson:
   rendering-driven state (visibility, styling) belongs on a field the render path reads
   (`_fowStatus`), never on a mechanism (`nexus.paused`) that also gates unrelated simulation.
+- **A cell edit must dirty every chunk whose mesh reads that cell, and that depends on the
+  mesher.** Greedy meshing reads only across a chunk face; the smoothed mesher
+  (`mesh_build_chunk_smoothed_impl`) reads a margin of `smoothing` cells on every axis, diagonals
+  included, plus one more when `normalSmoothing > 0` (border normals need the vertices one hop out
+  to be final). `src/component/cell-map/dirty-reach.ts` (a leaf module) is the single statement of
+  that rule; `markChunksDirty` / `markChunkAndNeighborsDirty` apply it to both the resident `dirty`
+  flag and the mesh cache. If you change the mesher's `overlap`, change `meshReadReach` with it —
+  a reach smaller than the margin rebuilds one side of a border and not the other, which shows as
+  a seam that persists until something else rebuilds the neighbour. `test:dirty-reach` pins the
+  rule and `test:wasm-mesh`'s border-agreement check pins that two adjacent chunks emit identical
+  border positions and normals.
+- **The cell that owns a face fragment comes from stepping against `v_trueFaceDir`, not from
+  assuming the face is on a cell boundary.** `emissionCellFromFace` (`unified.frag`) floors a
+  point pushed `OWNER_CELL_EPS` cells into the solid. It feeds the per-cell emission colour, the
+  fog owner cell and the region lookup. The older "floor, then subtract 1 on positive faces" was
+  right for cubes only: a custom shape's inset wall or slope lies inside its cell, so the `-1`
+  picked the neighbour. Known limit: a face flush with its cell's *near* boundary that faces into
+  the cell still resolves to the neighbour; an exact answer needs the owner cell baked per vertex.
 - **Naming conventions.** Module-level / reusable variables are `camelCase` (no underscore
   prefix). Functions `camelCase`, types `PascalCase` (enforced by eslint).
 - **No `any`.** The engine eslint config errors on `@typescript-eslint/no-explicit-any` and

@@ -469,30 +469,30 @@ vec3 cellEmissionColorAt(vec3 cell) {
     return texelFetch(u_cellEmissionColor, windowSlot(local), 0).rgb;
 }
 
-// Map a face fragment to the solid cell that owns it. `a_origPosition` sits on
-// cell corners, so a naive floor(orig/cellSize) lands in the neighbor cell on
-// +X/+Y/+Z faces. `normal` corrects along its single DOMINANT axis only (same
-// mutually-exclusive relative-magnitude selection as the mesh-UV/triplanar
-// frame picker above) rather than three independent `> 0.5` thresholds -- on
-// a smoothed mesh a face's lighting normal can tilt enough that independent
-// per-axis checks fire zero times or more than once, both landing on the
-// wrong cell. Callers pass v_trueFaceDir (an exact, always-axis-aligned
-// direction baked at mesh-build time, independent of any smoothing), not the
-// lighting normal, so this is provably correct for the common case; the
-// dominant-axis selection stays as defense for the one remaining case where
-// an exact face direction isn't available (a non-axis-aligned custom shape
-// under smoothing, which falls back to its own geometric normal).
-vec3 emissionCellFromFace(vec3 orig, vec3 normal) {
-    vec3 cell = floor(orig / u_cellSize);
-    vec3 an = abs(normal);
-    if(an.x >= an.y && an.x >= an.z) {
-        if(normal.x > 0.0) cell.x -= 1.0;
-    } else if(an.y >= an.z) {
-        if(normal.y > 0.0) cell.y -= 1.0;
-    } else {
-        if(normal.z > 0.0) cell.z -= 1.0;
-    }
-    return cell;
+// Map a face fragment to the solid cell that owns it: step a short way
+// AGAINST the face direction (into the solid the face bounds), then floor.
+//
+// A cube face lies exactly on a cell boundary, where a bare floor(orig) is
+// ambiguous -- it lands in the neighbor on +X/+Y/+Z faces. Stepping inward
+// resolves that, and unlike "floor, then subtract 1 on positive faces" it
+// makes no assumption that the face IS on a boundary: a custom shape's inset
+// wall or sloped face sits inside its cell, where floor() is already right
+// and a blind -1 would pick the neighbor (painting one cell's emission color
+// on the faces of the cells beside and above it).
+//
+// `faceDir` is v_trueFaceDir, never the lighting normal: flat per face, unit
+// length, baked at mesh-build time -- the exact axis for a cube face or an
+// axis-aligned custom triangle (independent of smoothing), the triangle's
+// geometric normal otherwise. `orig` is the pre-smoothing position, so the
+// point being floored sits on the authored cell grid. Stepping along the whole direction (not just its dominant
+// axis) also settles a slope's edge where it meets a cell corner.
+//
+// Known limit: a face within OWNER_CELL_EPS of its cell's NEAR boundary that
+// faces into the cell (a thin two-sided panel flush with the cell edge) still
+// resolves to the neighbor. Fixing that needs the owner cell baked per vertex.
+const float OWNER_CELL_EPS = 0.01;  // in cells
+vec3 emissionCellFromFace(vec3 orig, vec3 faceDir) {
+    return floor(orig / u_cellSize - faceDir * OWNER_CELL_EPS);
 }
 
 // 3D DDA ray march using continuous cell-space positions (Amanatides & Woo).

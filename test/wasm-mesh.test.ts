@@ -68,11 +68,15 @@ const GOLDENS: Record<string, number> = {
   'g3-greedy-allsolid': 1173199007,
   'g4-greedy-allair': 520366341,
   's1-smooth-flat': 2594956124,
-  's2-smooth-fullnorm': 3864754023,
+  // s2/s3 re-baselined when the smoothed mesher's read margin grew by one cell
+  // for smooth normals (normalSmoothing > 0), so adjacent chunks light their
+  // shared border identically -- see borderAgreementCheck. Normals only;
+  // s1/s4 (normalSmoothing 0) did not move.
+  's2-smooth-fullnorm': 3668899050,
   // Updated for the min-weight seam rule: shared vertices take the lowest
   // (hardest) contributing cell weight instead of the average, so random-weight
   // cases shift. Uniform-weight cases (s1/s2) are unaffected.
-  's3-smooth-lerp-randw': 287827551,
+  's3-smooth-lerp-randw': 1821516871,
   's4-smooth-multichunk': 2964681758,
 };
 
@@ -861,6 +865,118 @@ function ignoreFogCheck(): number {
   return fails;
 }
 
+/**
+ * Two adjacent chunks must agree on every vertex of their shared border, or a
+ * seam shows there. Builds a smoothed two-chunk heightmap terrain and compares
+ * the border vertices (matched by pre-smoothing position) of chunk 0 and chunk
+ * 1: smoothed position, and the smooth vertex normal (normalSmoothing 1, so
+ * the emitted normal is the pure per-vertex one).
+ *
+ * Then pins the rule `dirty-reach.ts` implements: a cell edited INSIDE chunk 0
+ * (not on its border) changes chunk 1's border vertices too, so rebuilding
+ * chunk 0 alone leaves the two disagreeing, and rebuilding both restores
+ * agreement. Returns fails.
+ */
+function borderAgreementCheck(SMOOTHING: number): number {
+  const size = new Vector3D(CHUNK_SIZE * 2, 12, CHUNK_SIZE);
+  const total = size.x * size.y * size.z;
+  const solid = packCell({ materialIndex: 0, shapeIndex: 1, emissionIntensity: 0, visible: true });
+  const air = packCell({ materialIndex: 0, shapeIndex: 0, emissionIntensity: 0, visible: true });
+
+  const rng = makeRng(77);
+  const heights: number[] = [];
+  for (let i = 0; i < size.x * size.z; i++) heights.push(3 + Math.floor(rng() * 5));
+  const packed = new Array3D<number>(size);
+  packed.forEach((_v, x, y, z, i) => {
+    packed.indexSet(i, y < heights[z * size.x + x] ? solid : air);
+  });
+  const weights = new Array3D<number>(size);
+  weights.forEach((_v, _x, _y, _z, i) => weights.indexSet(i, 15));
+
+  clearCustomShapes();
+  setMeshCellSize(1, 1, 1);
+  setMeshEdgeOccludes(false);
+  setMeshMaterialWeights(new Int32Array([-1]));
+
+  const load = (): void => {
+    loadCellStore(packed.value, total, size.x, size.y, size.z);
+    setMeshSmoothing(weights.value, total, SMOOTHING, 1);
+  };
+
+  type Border = Map<string, number[]>;
+  // Border vertices of one chunk: orig position -> [px,py,pz,nx,ny,nz].
+  const border = (cx: number): Border => {
+    const r = buildChunkMeshSmoothedWasm(cx, 0, 0);
+    const out: Border = new Map();
+    if (!r.vertices) return out;
+    const v = r.vertices;
+    for (let i = 0; i < v.length; i += r.stride) {
+      if (v[i + 6] !== CHUNK_SIZE) continue;
+      out.set(`${v[i + 6]},${v[i + 7]},${v[i + 8]}`, [
+        v[i], v[i + 1], v[i + 2], v[i + 3], v[i + 4], v[i + 5],
+      ]);
+    }
+    return out;
+  };
+  // Largest position / normal difference over the vertices both sides emit.
+  const compare = (a: Border, b: Border): { shared: number; pos: number; nrm: number } => {
+    let shared = 0;
+    let pos = 0;
+    let nrm = 0;
+    for (const [key, va] of a) {
+      const vb = b.get(key);
+      if (!vb) continue;
+      shared++;
+      for (let k = 0; k < 3; k++) pos = Math.max(pos, Math.abs(va[k] - vb[k]));
+      for (let k = 3; k < 6; k++) nrm = Math.max(nrm, Math.abs(va[k] - vb[k]));
+    }
+    return { shared, pos, nrm };
+  };
+
+  let fails = 0;
+  const fail = (msg: string): void => {
+    console.error(`  ✗ border-agreement (smoothing ${SMOOTHING}): ${msg}`);
+    fails++;
+  };
+  const EPS = 1e-5;
+
+  load();
+  let left = border(0);
+  let right = border(1);
+  const base = compare(left, right);
+  if (base.shared === 0) fail('no shared border vertices found');
+  if (base.pos > EPS) fail(`untouched terrain: border positions differ by ${base.pos}`);
+  if (base.nrm > EPS) fail(`untouched terrain: border normals differ by ${base.nrm}`);
+
+  // Edit cells inside chunk 0, 1 and 4 cells in from the border cell (x=15).
+  let staleSeen = false;
+  for (const inset of [1, 4]) {
+    const x = CHUNK_SIZE - 1 - inset;
+    const z = 8;
+    const top = heights[z * size.x + x];
+    for (let y = top; y < top + 3; y++) packed.set(new Vector3D(x, y, z), solid);
+    heights[z * size.x + x] = top + 3;
+    load();
+    left = border(0);
+    const stale = compare(left, right);
+    if (stale.pos > EPS || stale.nrm > EPS) staleSeen = true;
+    right = border(1);
+    const fresh = compare(left, right);
+    if (fresh.pos > EPS) fail(`edit ${inset} in: border positions differ by ${fresh.pos} after rebuilding both`);
+    if (fresh.nrm > EPS) fail(`edit ${inset} in: border normals differ by ${fresh.nrm} after rebuilding both`);
+  }
+  if (!staleSeen) {
+    fail('an edit inside the chunk never changed the neighbor\'s border (reach test is vacuous)');
+  }
+
+  if (fails === 0) {
+    console.log(
+      `  ✓ border-agreement (smoothing ${SMOOTHING}): ${base.shared} border verts match across chunks; an inside edit needs both rebuilt`,
+    );
+  }
+  return fails;
+}
+
 async function main(): Promise<void> {
   await initRenderWasm(buildRenderWasm());
 
@@ -913,6 +1029,8 @@ async function main(): Promise<void> {
   failed += edgeOccludesCheck();
   failed += cullNeighborsCheck();
   failed += ignoreFogCheck();
+  failed += borderAgreementCheck(1);
+  failed += borderAgreementCheck(5);
 
   if (missing > 0) {
     console.log(

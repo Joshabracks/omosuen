@@ -3,6 +3,7 @@
  * Tests 3D isometric cell-map rendering featuring:
  * - 20x20 flat grass terrain with a hollow 10x10 dirt structure (10 cells tall, roofed)
  * - Doorway opening on the +X face
+ * - Animated water moat ringing the structure, with a land bridge at the doorway
  * - 1 indoor sprite (always occluded by roof, silhouette always visible)
  * - 2 outdoor sprites patrolling around the structure (silhouette when behind walls)
  * - Grass + dirt textures with albedo + normal maps
@@ -399,6 +400,12 @@ setTimeout(() => {
 }, 500); // Wait 500ms for UI to be ready
 
 const LAVA_MATERIAL_INDEX = 4;
+const WATER_MATERIAL_INDEX = 5;
+const WATER_SHAPE_INDEX = 6;
+// water_surface.png: a 5x4 grid of 128x128 frames, built by
+// assets/Caustic/make_water_sheet.py to loop at this rate.
+const WATER_FRAME_COUNT = 20;
+const WATER_FRAME_MS = 140;
 
 /**
  * Generates a 2-cell-deep ground (pure dirt at y=0, grass-cap surface at y=1) with
@@ -414,10 +421,15 @@ const LAVA_MATERIAL_INDEX = 4;
  * raised one cell vs. the old 1-deep ground.
  * Doorway: 4-cell-wide, 4-cell-tall opening on the +X face (x=14, z=8..11, y=2..5).
  * Returns both materialMap and shapeMap. Shape indices: 0=air, 1=cube,
- *   2=rampSW, 3=rampNE, 4=halfCube (NE side non-covering), 5=UV cube. Material
+ *   2=rampSW, 3=rampNE, 4=halfCube (NE side non-covering), 5=UV cube,
+ *   6=water slab (half height, covers no neighbor face). Material
  *   indices: 0=grass-cap (UV), 1=dirt, 2=grass-cap crisp cube (per-side demo),
  *   3=hard dirt (door frame), 4=lava (full 4-channel test, interior floor near
- *   the back wall). Materials 2, 3, and 4 use a smoothness override of 0.
+ *   the back wall), 5=water (animated moat). Materials 2, 3, 4, and 5 use a
+ *   smoothness override of 0.
+ * Moat: a 2-cell-wide ring of water at x/z = 1..2 and 17..18, replacing the
+ *   y=1 surface cell, so it sits outside the walkers' patrol loop (x/z = 3, 16).
+ *   A 2-cell-wide land bridge is left in front of the doorway.
  */
 function generateStructureMap(width, depth, maxHeight) {
     const materialMap = new Omosuen.Array3D(
@@ -542,6 +554,26 @@ function generateStructureMap(width, depth, maxHeight) {
     for (let x = LAVA_X0; x <= LAVA_X1; x++) {
         for (let z = INTERIOR_Z0; z <= INTERIOR_Z1; z++) {
             materialMap.set(new Omosuen.Vector3D(x, 1, z), LAVA_MATERIAL_INDEX);
+        }
+    }
+
+    // Moat: a 2-cell-wide ring of water around the structure, outside the
+    // walkers' patrol loop. Each water cell replaces the y=1 surface cell with a
+    // half-height slab, so the water sits below the banks. A land bridge is left
+    // on the +X side, in line with the doorway.
+    const MOAT_INNER = 1, MOAT_OUTER = 18, MOAT_WIDTH = 2;
+    const BRIDGE_Z0 = 9, BRIDGE_Z1 = 10;
+    for (let x = MOAT_INNER; x <= MOAT_OUTER; x++) {
+        for (let z = MOAT_INNER; z <= MOAT_OUTER; z++) {
+            const inRing =
+                x < MOAT_INNER + MOAT_WIDTH || x > MOAT_OUTER - MOAT_WIDTH ||
+                z < MOAT_INNER + MOAT_WIDTH || z > MOAT_OUTER - MOAT_WIDTH;
+            if (!inRing) continue;
+            const isBridge = x > MOAT_OUTER - MOAT_WIDTH && z >= BRIDGE_Z0 && z <= BRIDGE_Z1;
+            if (isBridge) continue;
+            const cell = new Omosuen.Vector3D(x, 1, z);
+            shapeMap.set(cell, WATER_SHAPE_INDEX);
+            materialMap.set(cell, WATER_MATERIAL_INDEX);
         }
     }
 
@@ -695,6 +727,19 @@ export async function createScene() {
                 cellSize: new Omosuen.Vector2D(32, 48),
                 gridSize: new Omosuen.Vector2D(8, 1),
                 cellCount: 8,
+            },
+            atlasManager,
+        }, scene),
+        // Animated water surface — 5x4 grid of seamless 128x128 frames, stepped
+        // through as the moat material's albedoFrame.
+        Omosuen.newComponent('texture-map', {
+            textureMapKey: 'water',
+            name: 'Water Surface Sheet',
+            filePath: './assets/water_surface.png',
+            imageType: {
+                cellSize: new Omosuen.Vector2D(128, 128),
+                gridSize: new Omosuen.Vector2D(5, 4),
+                cellCount: WATER_FRAME_COUNT,
             },
             atlasManager,
         }, scene),
@@ -1035,6 +1080,18 @@ export async function createScene() {
         smoothness: 0,
     }
 
+    // Moat water — albedo only. The frame is advanced by a timer further down;
+    // the renderer reads it fresh every frame, so animating it needs no remesh.
+    // Smoothness 0 keeps the surface flat and the banks square.
+    const waterMaterial = {
+        albedoTextureKey: 'water',
+        normalTextureKey: '',
+        emissionTextureKey: '',
+        materialTextureKey: '',
+        albedoFrame: 0,
+        smoothness: 0,
+    }
+
     // Custom roof meshes (triangular-prism wedges in -0.5..0.5 local space, scaled
     // by cellSize and offset to fill the cell footprint at render time). UVs are
     // unused (cells are triplanar-textured); winding is CCW so the outward face
@@ -1106,6 +1163,14 @@ export async function createScene() {
         faceCover: { negZ: false }, // NE side does not occlude the neighbor wall
     };
 
+    // waterSlab: the same lower-half box, but covering NO neighbor face. The
+    // slab stops short of the cell top, so the banks beside it must keep their
+    // side faces or the gap above the water would show through.
+    const waterSlab = {
+        ...halfCube,
+        faceCover: { posX: false, negX: false, posY: false, posZ: false, negZ: false },
+    };
+
     // Shared by generateCell (point queries) and generateChunk (bulk, below) so
     // the two can never drift apart. Returns undefined for air.
     const computeCellData = (x, y, z) => {
@@ -1133,10 +1198,11 @@ export async function createScene() {
 
     const cellMap = await Omosuen.newComponent('cell-map', {
         name: 'Terrain Structure',
-        materials: [groundTopMaterial, dirtMaterial, stoneGrassMaterial, dirtHardMaterial, lavaMaterial],
+        materials: [groundTopMaterial, dirtMaterial, stoneGrassMaterial, dirtHardMaterial, lavaMaterial, waterMaterial],
         // Index 0 (air) and 1 (default cube) are null so the builder auto-fills them.
         // Index 5 = uvCube(): a cube with per-face 0-1 UVs for crisp per-face frames.
-        meshes: [null, null, rampSW, rampNE, halfCube, Omosuen.uvCube()],
+        // Index 6 = waterSlab: the moat's half-height water surface.
+        meshes: [null, null, rampSW, rampNE, halfCube, Omosuen.uvCube(), waterSlab],
         cellSize: new Omosuen.Vector3D(CELL_WIDTH, CELL_HEIGHT, CELL_DEPTH),
         chunkSize: new Omosuen.Vector3D(CHUNK_WIDTH, CHUNK_HEIGHT, CHUNK_DEPTH),
         // Generative path: the hand-authored structure below stays exactly where it was,
@@ -1172,6 +1238,19 @@ export async function createScene() {
         // visibilityMap: default (all visible)
     }, scene);
     console.log('[CellMap Test] CellMap created with dimensions:', MAP_WIDTH, 'x', MAP_DEPTH, 'x', MAP_HEIGHT);
+
+    // 6a. Animate the moat: step the water material's albedo frame on a timer.
+    Omosuen.registerMethod('timer', 'advanceWaterFrame', () => {
+        const water = cellMap.getMaterial(WATER_MATERIAL_INDEX);
+        water.albedoFrame = (water.albedoFrame + 1) % WATER_FRAME_COUNT;
+    });
+    const waterTimer = await Omosuen.newComponent('timer', {
+        name: 'Water Frame Timer',
+        duration: WATER_FRAME_MS,
+        repeat: true,
+        events: ['advanceWaterFrame'],
+    }, scene);
+    waterTimer.start();
 
     // 6b. Create lighting components
 

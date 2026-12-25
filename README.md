@@ -608,9 +608,39 @@ strip instead of one per frame.
 ### Animation, timing & input
 
 **`animation-controller`** — Sprite frame-animation playback. *Unique: one per parent nexus.*
-- `animations?: Animation[]` (default `[]`) — each `{ name, frames, frameRate? (default 12), loop? (default true), onComplete? }`
+- `animations?: Animation[]` (default `[]`) — each `{ name, frames, frameRate? (default 12), loop? (default true), onComplete?, cues? }`
 - `channels?: ChannelType[]` (default `['albedo']`) — sprite channels to drive
 - `speed?: number` (default `1.0`)
+
+*Frame cues.* An animation may carry `cues: [{ at, name }]`, where `at` is a position in
+`frames` (indexed like `frameDurations`). When the controller **enters** that position it
+broadcasts an `Omosuen.ANIMATION_CUE_MESSAGE` (`'animation:cue'`) with the body
+`{ cue, at, animation, controller }`. Use it for anything timed to a frame, such as a footstep
+or a strike sound:
+
+```js
+Omosuen.registerMethod('message-listener', 'onCue', (env) => {
+  const { cue, animation, controller } = env.body;
+  if (controller._disposed) return;
+  // play a sound, spawn an effect, ...
+});
+const bus = await Omosuen.newComponent('messenger', {
+  name: 'Bus',
+  listeners: [{ pattern: Omosuen.ANIMATION_CUE_MESSAGE, callbackKey: 'onCue' }],
+});
+scene.addComponent(bus);   // one at the scene root serves every controller
+```
+
+- The controller sends through a messenger in its own nexus, or else the nearest ancestor
+  nexus's. With none, cues are dropped and one warning is logged.
+- A cue is sent for every position entered: each frame an update crosses (several, in order,
+  when one update crosses more than one), each loop wrap back to position 0, and position 0
+  when `play()` starts the animation. Nothing is sent while paused or stopped.
+- Cues are sent whether or not the sprite is on screen; the listener decides what to skip.
+- The listener runs at the end of the frame the cue was raised in, after rendering.
+- `controller.setCues(name, cues)` replaces one animation's cues. For animations shared
+  through an `animation-map`, call `animationMap.setCues(name, cues)` instead: it updates every
+  controller on that map, whereas the controller method first detaches it from the map.
 
 **`timer`** — Accumulates time and fires events on completion; optional repeat / auto-dispose.
 - `duration: number` (**required**) — ms

@@ -15,6 +15,7 @@ import { allocateCameraTargets } from '../render/framebuffers';
 import { cacheVisibilityUniformLocations } from '../render/visibility-uniforms';
 import { initSpriteInstanceResources } from '../render/sprite-instances';
 import { cacheFogUniformLocations } from '../render/fog-uniforms';
+import { cacheDecalUniformLocations } from '../render/decal-uniforms';
 import { initRenderWasm } from '../render/wasm';
 import { uploadAtlasTextures } from '../render/atlas-textures';
 
@@ -105,6 +106,8 @@ export async function init(component: ComponentData): Promise<void> {
   initSpriteInstanceResources(gl, unifiedProgram, camera.id!);
   cacheVisibilityUniformLocations(gl, unifiedProgram, camera.id!);
   cacheFogUniformLocations(gl, unifiedProgram, camera.id!);
+  // Decal data texture, and both decal samplers pinned to their units.
+  cacheDecalUniformLocations(gl, unifiedProgram, camera.id!);
 
   // 3. Create quad geometry buffers
   // Vertex positions (centered quad -0.5 to 0.5)

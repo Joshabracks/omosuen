@@ -23,6 +23,7 @@ import {
   getVisibilityFrame,
 } from './visibility-uniforms';
 import { gatherShapesAt } from './visibility-shapes';
+import { bindDecalUniforms } from './decal-uniforms';
 import { setFogUniforms } from './fog-uniforms';
 import { computeFogVisibility, fogDrawKind } from '../../fog-of-war/sweep';
 import {
@@ -544,6 +545,10 @@ export function renderSprites(
   ) as FogOfWarT | null;
   const fogUseLineOfSight = fogOfWar?.visionMode !== 'distance';
   bindVisibilityUniforms(gl, camera.id!, fogUseLineOfSight);
+  // Sprites never sample decals, but this program's decal samplers are still
+  // active here and their units must hold matching textures -- the post chain
+  // unbinds exactly those two units every frame. See decal-uniforms.ts.
+  bindDecalUniforms(gl, camera);
 
   // Per-sprite fog visibility is computed HERE, on the CPU, and uploaded in
   // the sprite's instance record -- see the fog block in unified.frag's sprite

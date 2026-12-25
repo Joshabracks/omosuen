@@ -3,6 +3,7 @@ import {
   ComponentMethods,
   castTo,
   newComponent,
+  rawOf,
 } from '../types';
 import { FogOfWarT, FogOfWarStyle } from './data';
 import { Vector2D, Vector3D, Vector4D } from '../../math';
@@ -18,6 +19,16 @@ import type {
   PhantomSnapshot,
   PhantomState,
 } from './phantom-state';
+import type { DecalMemoryState } from './decal-memory-state';
+import { decalSetOf } from '../decal-manager/records';
+import {
+  captureDecalMemory,
+  clearDecalMemory as clearDecalPresentationMemory,
+  isDecalLook,
+  restoreDecalMemory,
+  setDecalObservationPredicate,
+} from '../decal-manager/presentation';
+import type { DecalLook } from '../decal-manager/presentation';
 import type { SpriteT, SpriteOptions } from '../sprite/data';
 import { clonePaletteRemap } from '../sprite/palette';
 import type { TransformT, TransformOptions } from '../transform/data';
@@ -655,7 +666,34 @@ let observationContext: {
   windowOriginLocalCell: { x: number; y: number; z: number };
   /** `FogOfWarT.visionMode`, snapshotted with the rest. */
   useLineOfSight: boolean;
+  /** XZ rectangle each shape could reach, flat (see `decalVisionBounds`). */
+  shapeBounds: number[];
 } | null = null;
+
+/**
+ * Where a decal could possibly be observed from right now, for
+ * decal-manager/presentation.ts's cheap reject: each shape's XZ reach, padded
+ * by a cell because observation is decided per cell, at the cell's centre.
+ */
+function shapeBoundsOf(
+  sources: readonly ResolvedSource[],
+  cellSize: { x: number; z: number },
+): number[] {
+  const out: number[] = [];
+  for (const s of sources) {
+    const rx = (s.half ? s.half.x : s.radius) + s.fadeWidth + cellSize.x;
+    const rz = (s.half ? s.half.z : s.radius) + s.fadeWidth + cellSize.z;
+    out.push(s.pos.x - rx, s.pos.z - rz, s.pos.x + rx, s.pos.z + rz);
+  }
+  return out;
+}
+
+/** Null whenever `isWorldPointObservedForDecals` could say yes anywhere. */
+function decalVisionBounds(): number[] | null {
+  const ctx = observationContext;
+  if (!ctx || ctx.sources.length === 0) return null;
+  return ctx.shapeBounds;
+}
 
 /**
  * "Can the player see this world cell right now?" -- installed into cell-map's
@@ -697,6 +735,36 @@ function isWorldCellObserved(
 }
 
 /**
+ * "Can the player see this world point right now?" for decals -- installed
+ * into decal-manager/presentation.ts. The same test as `isWorldCellObserved`, on the
+ * cell containing the point, so a decal and the terrain it is painted on agree
+ * about what counts as seen.
+ *
+ * It differs in ONE way, on purpose: with no sweep to answer from yet it says
+ * "not seen" where the terrain predicate fails open. A terrain write that
+ * cannot be answered has to be shown, or it would stay hidden for good. A
+ * decal that cannot be answered just waits a frame -- and failing open here
+ * would present every decal in a freshly loaded fog scene at once, memory or
+ * not, before the first sweep had run. Vision genuinely switched off (a sweep
+ * has run, and there are no shapes) still presents: nothing is fogged then.
+ */
+function isWorldPointObservedForDecals(
+  x: number,
+  y: number,
+  z: number,
+): boolean {
+  const ctx = observationContext;
+  if (!ctx) return false;
+  if (ctx.sources.length === 0) return true;
+  const { cellSize } = ctx;
+  return isWorldCellObserved(
+    Math.floor(x / cellSize.x),
+    Math.floor(y / cellSize.y),
+    Math.floor(z / cellSize.z),
+  );
+}
+
+/**
  * The cell-map whose explored channel this fog-of-war reads and writes: the
  * first one under the fog component's own scene root (falling back to the
  * active scene), the same "first cell-map" simplification as the sweep.
@@ -719,9 +787,17 @@ function sceneRootOf(fow: FogOfWarT): NexusT | null {
     : getActiveScene();
 }
 
-/** Describes `sprite` so `resolvePhantomOwner` can find it again after a load. */
-function phantomOwnerRef(sprite: SpriteT): PhantomOwnerRef | null {
-  const holder = sprite.parent;
+/**
+ * The nexus holding `component` and the id/name of it and each ancestor,
+ * nearest first -- the part of an owner reference that does not depend on what
+ * kind of component is being described.
+ */
+function ownerNexusPath(component: ComponentData): {
+  holder: NexusT;
+  nexusIds: number[];
+  nexusNames: string[];
+} | null {
+  const holder = component.parent;
   if (!holder || holder.type !== 'nexus') return null;
   const nexusIds: number[] = [];
   const nexusNames: string[] = [];
@@ -731,13 +807,30 @@ function phantomOwnerRef(sprite: SpriteT): PhantomOwnerRef | null {
     nexusIds.push(n.id);
     nexusNames.push(n.name);
   }
-  let spriteIndex = 0;
-  for (const c of castTo<NexusT>(holder).components) {
-    if (c.type !== 'sprite') continue;
-    if (c.id === sprite.id) break;
-    spriteIndex++;
+  return { holder: castTo<NexusT>(holder), nexusIds, nexusNames };
+}
+
+/** `component`'s position among the components of its own type on `holder`. */
+function indexAmongType(holder: NexusT, component: ComponentData): number {
+  let index = 0;
+  for (const c of holder.components) {
+    if (c.type !== component.type) continue;
+    if (c.id === component.id) break;
+    index++;
   }
-  return { nexusIds, nexusNames, spriteName: sprite.name, spriteIndex };
+  return index;
+}
+
+/** Describes `sprite` so `resolvePhantomOwner` can find it again after a load. */
+function phantomOwnerRef(sprite: SpriteT): PhantomOwnerRef | null {
+  const path = ownerNexusPath(sprite);
+  if (!path) return null;
+  return {
+    nexusIds: path.nexusIds,
+    nexusNames: path.nexusNames,
+    spriteName: sprite.name,
+    spriteIndex: indexAmongType(path.holder, sprite),
+  };
 }
 
 /** Every nexus under `scene`, by id. Built once per import. */
@@ -755,44 +848,73 @@ function indexNexusesById(scene: NexusT): Map<number, NexusT> {
 }
 
 /**
- * The built-in owner lookup: find the nearest recorded ancestor that still
- * exists (through `ids` when the scene was rebuilt), walk back down to the
- * sprite's own nexus by name, then pick the sprite by position and name.
+ * The nexus an owner reference points at: find the nearest recorded ancestor
+ * that still exists (through `ids` when the scene was rebuilt), then walk back
+ * down to the owner's own nexus by name.
  *
  * Names are checked at every step, so a recycled id pointing at some unrelated
- * nexus resolves to nothing rather than to the wrong sprite.
+ * nexus resolves to nothing rather than to the wrong component.
  */
-function resolvePhantomOwner(
-  owner: PhantomOwnerRef,
+function resolveOwnerNexus(
+  nexusIds: readonly number[],
+  nexusNames: readonly string[],
   byId: Map<number, NexusT>,
   ids: ReadonlyMap<number, number> | undefined,
-): SpriteT | null {
-  for (let k = 0; k < owner.nexusIds.length; k++) {
-    const savedId = owner.nexusIds[k];
+): NexusT | null {
+  for (let k = 0; k < nexusIds.length; k++) {
+    const savedId = nexusIds[k];
     const liveId = ids ? ids.get(savedId) : savedId;
     if (liveId === undefined) continue;
     let nexus: NexusT | null = byId.get(liveId) ?? null;
-    if (!nexus || nexus.name !== owner.nexusNames[k]) continue;
+    if (!nexus || nexus.name !== nexusNames[k]) continue;
     for (let j = k - 1; j >= 0 && nexus; j--) {
       let child: NexusT | null = null;
       for (const c of nexus.components) {
-        if (c.type === 'nexus' && c.name === owner.nexusNames[j]) {
+        if (c.type === 'nexus' && c.name === nexusNames[j]) {
           child = castTo<NexusT>(c);
           break;
         }
       }
       nexus = child;
     }
-    if (!nexus) continue;
-    const sprites: SpriteT[] = [];
-    for (const c of nexus.components) {
-      if (c.type === 'sprite') sprites.push(c as unknown as SpriteT);
-    }
-    const byIndex = sprites[owner.spriteIndex];
-    if (byIndex && byIndex.name === owner.spriteName) return byIndex;
-    return sprites.find((s) => s.name === owner.spriteName) ?? null;
+    if (nexus) return nexus;
   }
   return null;
+}
+
+/** The component of `type` on `nexus` at `index` if its name matches, else by name. */
+function pickOwned(
+  nexus: NexusT,
+  type: string,
+  index: number,
+  name: string,
+): ComponentData | null {
+  const ofType: ComponentData[] = [];
+  for (const c of nexus.components) {
+    if (c.type === type) ofType.push(c);
+  }
+  const byIndex = ofType[index];
+  if (byIndex && byIndex.name === name) return byIndex;
+  return ofType.find((c) => c.name === name) ?? null;
+}
+
+/**
+ * The built-in phantom owner lookup: the owner's nexus (see
+ * `resolveOwnerNexus`), then the sprite on it by position and name.
+ */
+function resolvePhantomOwner(
+  owner: PhantomOwnerRef,
+  byId: Map<number, NexusT>,
+  ids: ReadonlyMap<number, number> | undefined,
+): SpriteT | null {
+  const nexus = resolveOwnerNexus(owner.nexusIds, owner.nexusNames, byId, ids);
+  if (!nexus) return null;
+  return pickOwned(
+    nexus,
+    'sprite',
+    owner.spriteIndex,
+    owner.spriteName,
+  ) as unknown as SpriteT | null;
 }
 
 /** A nexus's first transform -- the one the scene index pairs its sprites with. */
@@ -1046,6 +1168,34 @@ export interface FogOfWarMethods extends ComponentMethods {
   ) => Promise<number>;
   /** Removes every phantom at once, without a dissolve. */
   clearPhantoms: (fow: FogOfWarT) => void;
+  /**
+   * A JSON-safe snapshot of decal memory: the decals the player still
+   * remembers where they no longer are, and the decals currently drawn as
+   * something other than their real state (changed, or added, out of sight).
+   * With `exportExplored` and `exportPhantoms` this completes fog-of-war's
+   * persistent state.
+   */
+  exportDecalMemory: (fow: FogOfWarT) => DecalMemoryState;
+  /**
+   * Restores a snapshot from `exportDecalMemory`, REPLACING current decal
+   * memory. Call it AFTER the scene's decals exist. Every tracked decal the
+   * snapshot does not name is taken as already seen and shows its current
+   * state; returns how many held looks were reconnected to a decal.
+   *
+   * Held looks find their decal by its id in the decal-manager, so no id map
+   * is needed -- only that a rebuilt scene gives its decals the ids they had.
+   * A held look whose decal cannot be found is kept as a memory at that spot.
+   *
+   * Without this (or `clearDecalMemory`), a freshly built fog scene shows no
+   * decal until the player first sees its spot.
+   */
+  importDecalMemory: (fow: FogOfWarT, state: DecalMemoryState) => number;
+  /**
+   * Forgets all decal memory: every decal shows its current state from the
+   * next frame, seen or not. Also how a map that starts pre-explored makes
+   * its decals known from the outset.
+   */
+  clearDecalMemory: (fow: FogOfWarT) => void;
   update: (component: ComponentData, deltaTime: number) => void;
   dispose: (component: ComponentData) => void;
 }
@@ -1265,6 +1415,57 @@ export const FogOfWar: FogOfWarMethods = {
     dissolvingPhantoms.clear();
   },
 
+  exportDecalMemory: (_fow: FogOfWarT): DecalMemoryState => {
+    const capture = captureDecalMemory();
+    return { version: 1, ghosts: capture.ghosts, held: capture.held };
+  },
+
+  importDecalMemory: (fow: FogOfWarT, state: DecalMemoryState): number => {
+    const scene = sceneRootOf(fow);
+    if (
+      !scene ||
+      !state ||
+      state.version !== 1 ||
+      !Array.isArray(state.ghosts) ||
+      !Array.isArray(state.held)
+    ) {
+      console.warn(
+        `[fog-of-war] importDecalMemory: not a decal-memory snapshot; ignored`,
+      );
+      return 0;
+    }
+    const sets = scene
+      .getComponentsByType('decal-manager', true)
+      .filter((m: ComponentData) => m._disposed !== true)
+      .map((m: ComponentData) => decalSetOf(rawOf(m)));
+    const ghosts: DecalLook[] = state.ghosts.filter(isDecalLook);
+    let malformed = state.ghosts.length - ghosts.length;
+    const held = new Map<string, DecalLook | null>();
+    for (const entry of state.held) {
+      const look = entry ? entry.look : undefined;
+      if (
+        !entry ||
+        typeof entry.id !== 'string' ||
+        !(look === null || isDecalLook(look))
+      ) {
+        malformed++;
+        continue;
+      }
+      held.set(entry.id, look);
+    }
+    if (malformed > 0) {
+      console.warn(
+        `[fog-of-war] importDecalMemory: ${malformed} malformed entr${malformed === 1 ? 'y' : 'ies'} skipped`,
+      );
+    }
+    return restoreDecalMemory(rawOf(scene), sets, held, ghosts);
+  },
+
+  clearDecalMemory: (fow: FogOfWarT): void => {
+    const scene = sceneRootOf(fow);
+    if (scene) clearDecalPresentationMemory(rawOf(scene));
+  },
+
   /**
    * The actual fog-of-war driver, once per frame: resolves every active
    * vision source, then walks every `trackedByFog` sprite in the scene and
@@ -1302,6 +1503,7 @@ export const FogOfWar: FogOfWarMethods = {
     // made every sprite in a vision-source-only scene disappear.
     if (fow.memory === 'none') {
       setCellObservationPredicate(null);
+      setDecalObservationPredicate(null);
       observationContext = null;
       return;
     }
@@ -1310,6 +1512,12 @@ export const FogOfWar: FogOfWarMethods = {
     // fog-of-war component never defers terrain writes. Idempotent, and
     // cleared in `dispose` below.
     setCellObservationPredicate(isWorldCellObserved);
+    // Decals follow the same rule as terrain: a change out of sight waits for
+    // the player to look (decal-manager/presentation.ts).
+    setDecalObservationPredicate(
+      isWorldPointObservedForDecals,
+      decalVisionBounds,
+    );
 
     void (async () => {
       const scene = getActiveScene();
@@ -1404,6 +1612,7 @@ export const FogOfWar: FogOfWarMethods = {
         cellSize,
         windowOriginLocalCell,
         useLineOfSight,
+        shapeBounds: shapeBoundsOf(sources, cellSize),
       };
 
       // Held only for the synchronous loop below -- see the phantom-spawn note
@@ -1531,6 +1740,10 @@ export const FogOfWar: FogOfWarMethods = {
     // in place would freeze that terrain's appearance permanently.
     setCellObservationPredicate(null);
     clearDeferredCells();
+    // Decal memory needs no explicit drop here: with the fog component gone
+    // the renderer stops tracking, and the next sync presents every decal as
+    // it is and discards the ghosts.
+    setDecalObservationPredicate(null);
     observationContext = null;
     lastWindowOrigin = null;
     // Phantoms themselves are ordinary scene nexuses and are torn down with

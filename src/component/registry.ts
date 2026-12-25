@@ -109,6 +109,11 @@ import {
   PROPERTY_ALLOWLIST as VisibilityVolumePropertyAllowlist,
 } from './visibility-volume';
 import {
+  DecalManager,
+  builder as decalManagerBuilder,
+  PROPERTY_ALLOWLIST as DecalManagerPropertyAllowlist,
+} from './decal-manager';
+import {
   FogOfWar,
   builder as fogOfWarBuilder,
   PROPERTY_ALLOWLIST as FogOfWarPropertyAllowlist,
@@ -178,6 +183,7 @@ export const BUILDERS: Record<COMPONENT_TYPE, Function> = {
   light: lightBuilder,
   'vision-source': visionSourceBuilder,
   'visibility-volume': visibilityVolumeBuilder,
+  'decal-manager': decalManagerBuilder,
   'fog-of-war': fogOfWarBuilder,
   'audio-track': audioTrackBuilder,
   'audio-effect': audioEffectBuilder,
@@ -216,6 +222,7 @@ export const MethodRegistry: Record<
   light: Light,
   'vision-source': VisionSource,
   'visibility-volume': VisibilityVolume,
+  'decal-manager': DecalManager,
   'fog-of-war': FogOfWar,
   'audio-track': AudioTrack,
   'audio-effect': AudioEffect,
@@ -260,6 +267,7 @@ export const PROPERTY_ALLOWLIST: Record<COMPONENT_TYPE, string[]> = {
   light: LightPropertyAllowlist,
   'vision-source': VisionSourcePropertyAllowlist,
   'visibility-volume': VisibilityVolumePropertyAllowlist,
+  'decal-manager': DecalManagerPropertyAllowlist,
   'fog-of-war': FogOfWarPropertyAllowlist,
   'audio-track': AudioTrackPropertyAllowlist,
   'audio-effect': AudioEffectPropertyAllowlist,

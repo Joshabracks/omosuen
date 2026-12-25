@@ -12,6 +12,8 @@ import type { Animation, AnimationLayer, AnimationState } from './types';
 import type { ChannelType } from '../sprite/types';
 import type { SpriteT } from '../sprite/data';
 import type { TransformT } from '../transform';
+import type { MessengerT } from '../messenger/data';
+import { normalizeAnimation } from './playback';
 
 /**
  * AnimationController component for managing sprite frame animations.
@@ -104,6 +106,13 @@ export interface AnimationControllerT
    * stale/incorrect frame in the meantime). Never serialized.
    */
   _spriteFramesStale?: boolean;
+
+  /**
+   * Transient cache of the messenger this controller's animation cues are
+   * broadcast through (see `resolveCueMessenger`). `undefined` = not resolved,
+   * or none found yet. Never serialized.
+   */
+  _cueMessenger?: MessengerT;
 }
 
 export interface AnimationControllerOptions extends ComponentOptions {
@@ -133,15 +142,7 @@ export function builder(
   const animationsMap = new Map<string, Animation>();
   if (Array.isArray(options.animations)) {
     for (const anim of options.animations) {
-      // Apply defaults
-      const animation: Animation = {
-        name: anim.name,
-        frames: anim.frames,
-        frameRate: anim.frameRate ?? 12,
-        frameDurations: anim.frameDurations,
-        loop: anim.loop ?? true,
-        onComplete: anim.onComplete,
-      };
+      const animation = normalizeAnimation(anim);
       animationsMap.set(animation.name, animation);
     }
   }
@@ -373,4 +374,5 @@ export const PROPERTY_ALLOWLIST: string[] = [
   '_layerSprites',
   '_transformRef',
   '_spriteFramesStale',
+  '_cueMessenger',
 ];

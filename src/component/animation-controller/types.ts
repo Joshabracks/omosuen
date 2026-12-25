@@ -41,6 +41,51 @@ export interface Animation {
    * Method signature: (controller: AnimationControllerT) => void
    */
   onComplete?: string;
+
+  /**
+   * Optional cues: named marks on positions of `frames`. Each is broadcast as
+   * an `ANIMATION_CUE_MESSAGE` through the controller's messenger when the
+   * controller ENTERS its position (see `AnimationCueBody`).
+   */
+  cues?: AnimationCue[];
+}
+
+/**
+ * A named mark on one position of an animation's `frames`, for anything timed
+ * to a frame (a footstep, a strike, a release).
+ */
+export interface AnimationCue {
+  /**
+   * Position within `frames` at which the cue fires (indexed like
+   * `frameDurations`: by position, NOT by the frame number value).
+   */
+  at: number;
+
+  /** Free-form name the game gives it: 'footstep', 'strike', 'release'. */
+  name: string;
+}
+
+/**
+ * The message every animation cue is broadcast as. Listen for it on any
+ * messenger: `{ pattern: ANIMATION_CUE_MESSAGE, callbackKey: '...' }`.
+ */
+export const ANIMATION_CUE_MESSAGE = 'animation:cue';
+
+/**
+ * Body of an `ANIMATION_CUE_MESSAGE`. `controller` is the animation-controller
+ * that raised the cue (its Proxy). The message is delivered at the end of the
+ * frame it was raised in, after disposal, so check `controller._disposed`
+ * before reaching through it.
+ */
+export interface AnimationCueBody {
+  /** The cue's name. */
+  cue: string;
+  /** Position within the animation's `frames` that was entered. */
+  at: number;
+  /** Name of the animation the cue belongs to. */
+  animation: string;
+  /** The animation-controller that raised it. */
+  controller: unknown;
 }
 
 /**

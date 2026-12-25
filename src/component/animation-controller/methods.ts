@@ -1,6 +1,14 @@
 import { ComponentData, ComponentMethods, castTo } from '../types';
 import { AnimationControllerT } from './data';
-import type { Animation, AnimationLayer, AnimationState } from './types';
+import type {
+  Animation,
+  AnimationCue,
+  AnimationCueBody,
+  AnimationLayer,
+  AnimationState,
+} from './types';
+import { ANIMATION_CUE_MESSAGE } from './types';
+import { advanceFrames, collectCues, normalizeAnimation } from './playback';
 import type { ChannelType } from '../sprite/types';
 import type { NexusT } from '../nexus/data';
 import type { SpriteT } from '../sprite/data';
@@ -11,6 +19,7 @@ import {
 } from '../sprite/palette';
 import type { TransformT } from '../transform';
 import type { AnimationMapT } from '../animation-map/data';
+import type { MessengerT } from '../messenger/data';
 import { MethodRegistry } from '../registry';
 
 export interface AnimationControllerMethods extends ComponentMethods {
@@ -21,6 +30,11 @@ export interface AnimationControllerMethods extends ComponentMethods {
     animation: Animation,
   ) => void;
   removeAnimation: (controller: AnimationControllerT, name: string) => void;
+  setCues: (
+    controller: AnimationControllerT,
+    name: string,
+    cues: AnimationCue[] | null,
+  ) => void;
   hasAnimation: (controller: AnimationControllerT, name: string) => boolean;
   getAnimation: (
     controller: AnimationControllerT,
@@ -190,58 +204,38 @@ export const AnimationController: AnimationControllerMethods = {
       ac._spriteFramesStale = true;
     }
 
-    // Accumulate frame time
-    ac.frameTime += deltaTime * ac.speed;
+    // Advance the timeline. `enteredScratch` receives every position entered
+    // on the way (several, when one update crosses more than one frame).
+    enteredScratch.length = 0;
+    const completed = advanceFrames(
+      ac,
+      animation,
+      deltaTime * ac.speed,
+      enteredScratch,
+    );
+    if (enteredScratch.length === 0 && !completed) return;
 
-    // Advance frames. The threshold is the duration of the frame currently
-    // being shown (the one we're leaving), which may vary per frame. `guard`
-    // backstops a pathological near-zero duration that could spin the loop.
-    let guard = 0;
-    while (ac.frameTime >= frameDurationFor(animation, ac.currentFrameIndex)) {
-      ac.frameTime -= frameDurationFor(animation, ac.currentFrameIndex);
-      ac.currentFrameIndex++;
+    // One sprite write for wherever the timeline ended up: frames crossed in
+    // between were never going to be drawn.
+    if (shouldWriteSprites) {
+      updateSpriteFrames(ac, animation.frames[ac.currentFrameIndex]);
+    }
 
-      // Check if reached end of animation
-      if (ac.currentFrameIndex >= animation.frames.length) {
-        if (animation.loop) {
-          // Loop back to start
-          ac.currentFrameIndex = 0;
-        } else {
-          // Stop animation
-          ac.currentFrameIndex = animation.frames.length - 1;
-          ac.state = 'stopped';
-          ac.frameTime = 0;
+    // Cues go out for every entered position, on screen or not -- the
+    // listener decides what to skip.
+    if (animation.cues) sendCues(ac, animation, enteredScratch);
 
-          // Call onComplete callback if defined
-          if (animation.onComplete) {
-            const callback =
-              MethodRegistry['animation-controller'][animation.onComplete];
-            if (callback && typeof callback === 'function') {
-              callback(ac);
-            } else {
-              console.warn(
-                `[animation-controller] Callback '${animation.onComplete}' not found for animation '${ac.currentAnimation}'`,
-              );
-            }
-          }
-
-          // Update sprites to final frame before exiting
-          if (shouldWriteSprites) {
-            updateSpriteFrames(ac, animation.frames[ac.currentFrameIndex]);
-          }
-          return;
-        }
-      }
-
-      // Update sprite frame
-      const frameNumber = animation.frames[ac.currentFrameIndex];
-      if (shouldWriteSprites) {
-        updateSpriteFrames(ac, frameNumber);
-      }
-
-      if (++guard > 1024) {
-        ac.frameTime = 0;
-        break;
+    // Last, so a callback that plays another animation is not then overwritten
+    // by this one's final frame.
+    if (completed && animation.onComplete) {
+      const callback =
+        MethodRegistry['animation-controller'][animation.onComplete];
+      if (callback && typeof callback === 'function') {
+        callback(ac);
+      } else {
+        console.warn(
+          `[animation-controller] Callback '${animation.onComplete}' not found for animation '${animation.name}'`,
+        );
       }
     }
   },
@@ -257,18 +251,35 @@ export const AnimationController: AnimationControllerMethods = {
       return;
     }
 
-    // Apply defaults
-    const anim: Animation = {
-      name: animation.name,
-      frames: animation.frames,
-      frameRate: animation.frameRate ?? 12,
-      frameDurations: animation.frameDurations,
-      loop: animation.loop ?? true,
-      onComplete: animation.onComplete,
-    };
+    const anim = normalizeAnimation(animation);
 
     detachAnimationsForWrite(controller);
     controller.animations.set(anim.name, anim);
+  },
+
+  /**
+   * Replaces the cues of one of this controller's animations (`null` or an
+   * empty list clears them). Like every edit, this detaches the controller
+   * from a shared animation-map first; to cue every entity that shares a map,
+   * call `setCues` on the animation-map instead.
+   */
+  setCues(
+    controller: AnimationControllerT,
+    name: string,
+    cues: AnimationCue[] | null,
+  ) {
+    if (!controller.animations.has(name)) {
+      console.error(
+        `[animation-controller] Cannot set cues on animation '${name}' - not found in '${controller.name}'`,
+      );
+      return;
+    }
+    detachAnimationsForWrite(controller);
+    const animation = controller.animations.get(name) as Animation;
+    controller.animations.set(
+      name,
+      normalizeAnimation({ ...animation, cues: cues ?? undefined }),
+    );
   },
 
   /**
@@ -313,9 +324,15 @@ export const AnimationController: AnimationControllerMethods = {
     }
 
     const isDifferentAnimation = controller.currentAnimation !== name;
+    const reset = restart || isDifferentAnimation;
+    // Starting again from a stopped controller parked on position 0 (after
+    // `stop()`) enters that position just as a reset does.
+    const startsAtFirstFrame =
+      reset ||
+      (controller.state === 'stopped' && controller.currentFrameIndex === 0);
 
     // Reset if restart requested or switching animations
-    if (restart || isDifferentAnimation) {
+    if (reset) {
       controller.currentFrameIndex = 0;
       controller.frameTime = 0;
 
@@ -331,6 +348,17 @@ export const AnimationController: AnimationControllerMethods = {
 
     controller.currentAnimation = name;
     controller.state = 'playing';
+
+    // Position 0 has just been entered. Sent after the state above is set, so
+    // the message describes the animation that is now playing.
+    if (startsAtFirstFrame) {
+      const animation = controller.animations.get(name);
+      if (animation && animation.cues) {
+        enteredScratch.length = 0;
+        enteredScratch.push(0);
+        sendCues(controller, animation, enteredScratch);
+      }
+    }
   },
 
   /**
@@ -559,19 +587,85 @@ export const AnimationController: AnimationControllerMethods = {
     ac.layers = [];
     ac._layerSprites = undefined;
     ac._transformRef = undefined;
+    ac._cueMessenger = undefined;
     ac._spriteFramesStale = undefined;
     ac._disposed = true;
   },
 };
 
+/** Positions entered by the current `update` / `play` call (reused). */
+const enteredScratch: number[] = [];
+/** Cues on those positions (reused). */
+const cueScratch: AnimationCue[] = [];
+/** Whether the "no messenger" warning has been logged. */
+let warnedNoCueMessenger = false;
+
 /**
- * Returns the duration (ms) of the frame at `frameIndex` (position within the
- * animation's `frames` array): the per-frame override when present and > 0,
- * else the uniform 1000/frameRate fallback.
+ * Broadcasts the cues of `animation` that sit on the `entered` positions, as
+ * `ANIMATION_CUE_MESSAGE`s through the controller's messenger. Messages are
+ * queued, and delivered when the loop polls messages at the end of this frame.
  */
-function frameDurationFor(animation: Animation, frameIndex: number): number {
-  const d = animation.frameDurations?.[frameIndex];
-  return d !== undefined && d > 0 ? d : 1000 / animation.frameRate;
+function sendCues(
+  controller: AnimationControllerT,
+  animation: Animation,
+  entered: readonly number[],
+): void {
+  cueScratch.length = 0;
+  collectCues(animation, entered, cueScratch);
+  if (cueScratch.length === 0) return;
+
+  const messenger = resolveCueMessenger(controller);
+  if (!messenger) {
+    if (!warnedNoCueMessenger) {
+      warnedNoCueMessenger = true;
+      console.warn(
+        `[animation-controller] '${controller.name}' reached an animation cue but has no messenger to send it through. Add a messenger to its nexus or to any ancestor nexus (one at the scene root serves every controller). Further cues without a messenger are dropped silently.`,
+      );
+    }
+    return;
+  }
+
+  const proxy = castTo<AnimationControllerT>(controller);
+  for (let i = 0; i < cueScratch.length; i++) {
+    const cue = cueScratch[i];
+    const body: AnimationCueBody = {
+      cue: cue.name,
+      at: cue.at,
+      animation: animation.name,
+      controller: proxy,
+    };
+    messenger.broadcast(ANIMATION_CUE_MESSAGE, { ...body });
+  }
+}
+
+/**
+ * The messenger this controller's cues go out through: a messenger in its own
+ * nexus, else the first one that is a direct child of the nearest ancestor
+ * nexus that has one. Cached once found (and re-resolved if that messenger is
+ * disposed). A miss is NOT cached, so a messenger added to the scene later is
+ * still picked up.
+ */
+function resolveCueMessenger(
+  controller: AnimationControllerT,
+): MessengerT | null {
+  const cached = controller._cueMessenger;
+  if (cached && !cached._disposed) return cached;
+
+  let node = controller.parent;
+  while (node && node.type === 'nexus') {
+    const nexus = castTo<NexusT>(node);
+    const messenger = nexus.getComponentByType(
+      'messenger',
+      false,
+    ) as MessengerT | null;
+    if (messenger && !messenger._disposed) {
+      controller._cueMessenger = messenger;
+      return messenger;
+    }
+    node = nexus.parent;
+  }
+  controller._cueMessenger = undefined;
+  return null;
 }
 
 /**
@@ -614,7 +708,11 @@ function detachAnimationsForWrite(controller: AnimationControllerT): void {
   const owned = new Map<string, Animation>();
   for (const [name, anim] of controller.animations) {
     // Copy each (frozen) animation so the owned entries are mutable.
-    owned.set(name, { ...anim, frames: anim.frames.slice() });
+    owned.set(name, {
+      ...anim,
+      frames: anim.frames.slice(),
+      cues: anim.cues?.map((cue) => ({ ...cue })),
+    });
   }
   controller.animations = owned;
   controller.animationMapRef = undefined;

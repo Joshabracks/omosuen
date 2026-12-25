@@ -2,6 +2,8 @@ import { CellMapT } from '../../cell-map';
 import { LightT } from '../../light';
 import { VisionSourceT } from '../../vision-source';
 import { VisibilityVolumeT } from '../../visibility-volume';
+import { decalSetOf } from '../../decal-manager/records';
+import type { DecalSet } from '../../decal-manager/records';
 import { NexusT } from '../../nexus';
 import { SpriteT } from '../../sprite';
 import { TransformT } from '../../transform';
@@ -35,6 +37,12 @@ export interface SpriteDrawData {
 export interface Renderables {
   sprites: SpriteT[];
   spriteDraw: SpriteDrawData;
+  /**
+   * The decal set of every decal-manager in the scene (see
+   * decal-manager/records.ts). Decals themselves are not components and are
+   * never collected: this list changes only when a manager comes or goes.
+   */
+  decalSets: DecalSet[];
   cellMaps: CellMapT[];
   lights: LightT[];
   visionSources: VisionSourceT[];
@@ -52,6 +60,7 @@ interface RenderablesCacheEntry extends Renderables {
   lightVersion: number;
   visionSourceVersion: number;
   visibilityVolumeVersion: number;
+  decalManagerVersion: number;
   /** Versions `spriteDraw` was resolved at (it also follows `sprites`). */
   spriteDrawTransformVersion: number;
   spriteDrawVisionSourceVersion: number;
@@ -115,6 +124,7 @@ export function collectRenderables(camera: CameraT): Renderables {
     return {
       sprites: [],
       spriteDraw: { rawSprites: [], transforms: [], selfLit: [] },
+      decalSets: [],
       cellMaps: [],
       lights: [],
       visionSources: [],
@@ -133,6 +143,7 @@ export function collectRenderables(camera: CameraT): Renderables {
   const lightVersion = getRenderableVersion('light');
   const visionSourceVersion = getRenderableVersion('vision-source');
   const visibilityVolumeVersion = getRenderableVersion('visibility-volume');
+  const decalManagerVersion = getRenderableVersion('decal-manager');
   const cached = RENDERABLES_CACHE.get(camera.id!);
 
   // Recursively collect all sprites from the scene root, unless nothing of
@@ -189,6 +200,16 @@ export function collectRenderables(camera: CameraT): Renderables {
           true,
         ) as VisibilityVolumeT[]);
 
+  // Decals are records, not components: only their managers are collected,
+  // and each manager's set is read by the decal pass directly.
+  const decalSets =
+    cached && cached.decalManagerVersion === decalManagerVersion
+      ? cached.decalSets
+      : sceneRoot
+          .getComponentsByType('decal-manager', true)
+          .filter((m: ComponentData) => m._disposed !== true)
+          .map((m: ComponentData) => decalSetOf(rawOf(m)));
+
   // Each sprite's transform and self-lit flag. Stale when the sprite list was
   // re-collected, or when a transform / vision-source was added or removed
   // anywhere (either can change the answer for a sprite that did not move).
@@ -208,6 +229,8 @@ export function collectRenderables(camera: CameraT): Renderables {
   // Update the entry in place: this runs every frame for every camera, and a
   // fresh object per call was pure garbage on the (usual) all-hit frame.
   if (cached) {
+    cached.decalManagerVersion = decalManagerVersion;
+    cached.decalSets = decalSets;
     cached.spriteVersion = spriteVersion;
     cached.cellMapVersion = cellMapVersion;
     cached.lightVersion = lightVersion;
@@ -229,10 +252,12 @@ export function collectRenderables(camera: CameraT): Renderables {
     lightVersion,
     visionSourceVersion,
     visibilityVolumeVersion,
+    decalManagerVersion,
     spriteDrawTransformVersion: transformVersion,
     spriteDrawVisionSourceVersion: visionSourceVersion,
     sprites,
     spriteDraw,
+    decalSets,
     cellMaps,
     lights,
     visionSources,

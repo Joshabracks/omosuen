@@ -5,6 +5,7 @@ import { CameraT } from '../data';
 import { clearLightUniformCache } from '../render/light-uniforms';
 import { clearVisibilityUniformCache } from '../render/visibility-uniforms';
 import { clearFogUniformCache } from '../render/fog-uniforms';
+import { clearDecalUniformCache } from '../render/decal-uniforms';
 import { clearSpriteInstanceCache } from '../render/sprite-instances';
 import { clearSpriteUniformCache } from '../render/render-sprites';
 import { clearRenderablesCache } from '../collect-renderables/index';
@@ -67,6 +68,7 @@ export function dispose(component: ComponentData): void {
   clearLightUniformCache(camera.id!);
   clearVisibilityUniformCache(gl, camera.id!);
   clearFogUniformCache(camera.id!);
+  clearDecalUniformCache(gl, camera.id!);
   clearSpriteInstanceCache(gl, camera.id!);
   clearSpriteUniformCache(camera.id!);
   clearRenderablesCache(camera.id!);

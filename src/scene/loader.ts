@@ -12,6 +12,7 @@ import { EventColliderSerializer } from '../component/event-collider/data';
 import { LightSerializer } from '../component/light/data';
 import { VisionSourceSerializer } from '../component/vision-source/data';
 import { VisibilityVolumeSerializer } from '../component/visibility-volume/data';
+import { DecalManagerSerializer } from '../component/decal-manager/data';
 import { FogOfWarSerializer } from '../component/fog-of-war/data';
 import { TimerSerializer } from '../component/timer/data';
 import { SpeedDialSerializer } from '../component/speed-dial/data';
@@ -59,6 +60,7 @@ const SERIALIZERS: Partial<Record<COMPONENT_TYPE, ComponentSerializer>> = {
   light: LightSerializer,
   'vision-source': VisionSourceSerializer,
   'visibility-volume': VisibilityVolumeSerializer,
+  'decal-manager': DecalManagerSerializer,
   'fog-of-war': FogOfWarSerializer,
   timer: TimerSerializer,
   'speed-dial': SpeedDialSerializer,

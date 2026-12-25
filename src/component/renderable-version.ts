@@ -24,6 +24,7 @@ export type RenderableType =
   | 'light'
   | 'vision-source'
   | 'visibility-volume'
+  | 'decal-manager'
   | 'transform';
 
 const VERSIONS: Record<RenderableType, number> = {
@@ -32,6 +33,7 @@ const VERSIONS: Record<RenderableType, number> = {
   light: 0,
   'vision-source': 0,
   'visibility-volume': 0,
+  'decal-manager': 0,
   transform: 0,
 };
 

@@ -8,6 +8,7 @@ import type {
 } from '../types';
 import { ComponentUnique } from '../types';
 import type { Animation } from '../animation-controller/types';
+import { normalizeAnimation } from '../animation-controller/playback';
 import type { AnimationMapMethods } from './methods';
 
 /**
@@ -42,9 +43,13 @@ export interface AnimationMapOptions extends ComponentOptions {
  * edit (e.g. `getAnimation('walk').frames.push(0)`) then throws in strict mode
  * instead of silently corrupting every entity that shares this set.
  */
-function freezeAnimation(a: Animation): Animation {
+export function freezeAnimation(a: Animation): Animation {
   Object.freeze(a.frames);
   if (a.frameDurations) Object.freeze(a.frameDurations);
+  if (a.cues) {
+    for (const cue of a.cues) Object.freeze(cue);
+    Object.freeze(a.cues);
+  }
   return Object.freeze(a);
 }
 
@@ -56,14 +61,7 @@ export function builder(options: AnimationMapOptions): AnimationMapT {
   const animationsMap = new Map<string, Animation>();
   if (options.animations) {
     for (const anim of options.animations) {
-      const animation: Animation = {
-        name: anim.name,
-        frames: anim.frames,
-        frameRate: anim.frameRate ?? 12,
-        frameDurations: anim.frameDurations,
-        loop: anim.loop ?? true,
-        onComplete: anim.onComplete,
-      };
+      const animation = normalizeAnimation(anim);
       animationsMap.set(animation.name, freezeAnimation(animation));
     }
   }

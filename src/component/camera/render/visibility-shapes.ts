@@ -39,8 +39,22 @@ export const VIS_TEX_WIDTH = 1024;
 /** Texels per shape in the shape texture (two RGBA32F texels). */
 export const TEXELS_PER_SHAPE = 2;
 
+/**
+ * What the grid itself needs from a shape: where it is and how far it reaches.
+ * `ResolvedSource` satisfies this, and so does anything else that wants the
+ * same XZ binning -- decals bin their projection boxes with it
+ * (camera/render/decal-store.ts).
+ */
+export interface GridShape {
+  pos: { x: number; y: number; z: number };
+  radius: number;
+  fadeWidth: number;
+  /** Box half-extents; absent or null for a sphere. */
+  half?: { x: number; y: number; z: number } | null;
+}
+
 /** Whether a resolved shape is a box (visibility-volume) rather than a sphere. */
-export function isBoxShape(s: ResolvedSource): boolean {
+export function isBoxShape(s: GridShape): boolean {
   return s.half !== undefined && s.half !== null;
 }
 
@@ -144,10 +158,10 @@ function grow(arr: Uint32Array, needed: number): Uint32Array {
  * up to half a cell away from that point -- without the pad, a fragment on the
  * outer half of an edge cell would look up a bin that never received the box.
  */
-function reachX(s: ResolvedSource, boxPad: number): number {
+function reachX(s: GridShape, boxPad: number): number {
   return s.half ? s.half.x + s.fadeWidth + boxPad : s.radius + s.fadeWidth;
 }
-function reachZ(s: ResolvedSource, boxPad: number): number {
+function reachZ(s: GridShape, boxPad: number): number {
   return s.half ? s.half.z + s.fadeWidth + boxPad : s.radius + s.fadeWidth;
 }
 
@@ -168,7 +182,7 @@ function reachZ(s: ResolvedSource, boxPad: number): number {
  */
 export function buildShapeGrid(
   grid: ShapeGrid,
-  shapes: readonly ResolvedSource[],
+  shapes: readonly GridShape[],
   count: number,
   minBinSize: number,
   boxPad: number,

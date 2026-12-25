@@ -5,4 +5,10 @@ export {
   PROPERTY_ALLOWLIST,
 } from './data';
 export { AnimationController, AnimationControllerMethods } from './methods';
-export { Animation, AnimationState } from './types';
+export {
+  Animation,
+  AnimationCue,
+  AnimationCueBody,
+  AnimationState,
+  ANIMATION_CUE_MESSAGE,
+} from './types';

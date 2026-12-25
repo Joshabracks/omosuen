@@ -216,6 +216,39 @@ const int VIS_TEX_WIDTH = 1024;       // must match visibility-shapes.ts
 uniform bool u_fogUseLineOfSight;
 uniform bool u_fogExempt;
 
+    // Decals (cell mode): single images projected onto terrain and blended into
+    // its albedo before lighting -- see applyDecals. There is no decal
+    // geometry; this is the whole renderer for them.
+    //
+    // u_decalData (RGBA32F, DECAL_TEX_WIDTH wide) holds BOTH the bin table and
+    // the decal records, because this program has no sampler to spare: with
+    // these two it declares 16, exactly WebGL2's guaranteed minimum. Layout is
+    // owned by camera/render/decal-store.ts -- keep the two in step:
+    //   bin words, four to a texel (word i = component i&3 of texel i>>2):
+    //     [0 .. bins] prefix offsets, then the decal indices. An XZ grid, the
+    //     same scheme as u_visBins.
+    //   records from texel u_decalRecordBase, DECAL_RECORD_TEXELS each:
+    //     0: centre.xyz, opacity          3: normal.xyz, depth
+    //     1: U axis / width, emission     4: frame x, y, width, height (px)
+    //     2: V axis / height, face cutoff 5: tint rgba
+    // u_decalAtlas is the one atlas page every decal in the store samples.
+    //
+    // What is in the store is already fog-of-war's PRESENTED set
+    // (decal/presentation.ts): the shader knows nothing about decal memory.
+uniform highp sampler2D u_decalData;
+uniform sampler2D u_decalAtlas;
+uniform int u_decalCount;
+uniform highp vec2 u_decalGridOrigin;  // world X/Z of bin (0,0)
+uniform highp float u_decalBinSize;    // world units
+uniform ivec2 u_decalBinDims;          // bins along X, Z (0 = empty)
+uniform int u_decalRecordBase;
+const int DECAL_TEX_WIDTH = 1024;      // must match decal-store.ts
+const int DECAL_RECORD_TEXELS = 6;     // must match decal-store.ts
+const float DECAL_FACE_FADE = 0.15;    // must match decal-store.ts
+    // A fragment blends at most this many decals; the rest of its bin is
+    // skipped. Overlap deeper than this is not a look anyone wants.
+const int MAX_DECALS_PER_FRAGMENT = 8;
+
     // Fog-of-war persistent "explored" state -- one texel per CELL, the same
     // resolution and toroidal slot addressing as u_cellSolidity, and sized by
     // the same u_windowSize. A true 3D texture, not a 2D array: on an array
@@ -938,6 +971,87 @@ float computeCastShadow(vec3 worldPos, vec3 worldNormal) {
     return shadowSample(worldPos, worldNormal, scatterOffset(seed) * u_shadowScatter);
 }
 
+// ── Decals ───────────────────────────────────────────────────────────────────────────
+highp vec4 decalTexel(int i) {
+    return texelFetch(u_decalData, ivec2(i % DECAL_TEX_WIDTH, i / DECAL_TEX_WIDTH), 0);
+}
+
+int decalWord(int i) {
+    return int(decalTexel(i >> 2)[i & 3] + 0.5);
+}
+
+// Blends every decal covering this terrain fragment into its albedo, in bin
+// order (ascending renderOrder), and accumulates their glow.
+//
+// Runs BEFORE lighting, on albedo, which is what makes a decal part of the
+// surface rather than something laid over it: it is lit, shadowed, AO'd,
+// height-ramped and fog-styled by exactly the code that handles the terrain
+// underneath, with nothing decal-specific in any of it.
+//
+// `worldPos` is the RENDERED position (post-smoothing), so a decal follows
+// smoothed terrain and custom shapes as drawn. `surfaceNormal` is the unit
+// surface normal: a decal is a planar projection, and on a face steep to its
+// axis the image would smear into streaks, so it fades out below the
+// decal's face cutoff instead.
+//
+// Each decal is a box: within `depth` of its plane and inside the image
+// rectangle on it. The atlas read is a texelFetch on the exact frame pixel --
+// no filtering, no bleed from neighbouring frames, no atlas size needed.
+//
+// Mirrored term for term by decal-store.ts's decalSamplesAt, which is what
+// test/decal-store.test.ts exercises.
+void applyDecals(inout vec3 albedoRgb, inout vec3 emissionAdd, highp vec3 worldPos, vec3 surfaceNormal) {
+    if(u_decalCount <= 0 || u_decalBinDims.x <= 0) return;
+    highp vec2 g = floor((worldPos.xz - u_decalGridOrigin) / u_decalBinSize);
+    if(g.x < 0.0 || g.y < 0.0 ||
+       g.x >= float(u_decalBinDims.x) || g.y >= float(u_decalBinDims.y)) return;
+    int bin = int(g.y) * u_decalBinDims.x + int(g.x);
+    int start = decalWord(bin);
+    int end = decalWord(bin + 1);
+    int base = u_decalBinDims.x * u_decalBinDims.y + 1;
+    // Bin order is draw order, so walking it BACKWARDS meets the topmost decal
+    // first. Compositing top-down gives the same result as blending bottom-up,
+    // but lets the walk stop once the stack is opaque, and means a pile deeper
+    // than MAX_DECALS_PER_FRAGMENT loses its bottom layers, not its top ones.
+    int applied = 0;
+    float remaining = 1.0;
+    vec3 accRgb = vec3(0.0);
+    vec3 accEmission = vec3(0.0);
+    for(int k = end - 1; k >= start; k--) {
+        int rec = u_decalRecordBase + decalWord(base + k) * DECAL_RECORD_TEXELS;
+        highp vec4 centre = decalTexel(rec);
+        highp vec4 axisN = decalTexel(rec + 3);
+        highp vec3 d = worldPos - centre.xyz;
+        if(abs(dot(d, axisN.xyz)) > axisN.w) continue;
+        highp vec4 axisU = decalTexel(rec + 1);
+        highp float u = dot(d, axisU.xyz) + 0.5;
+        if(u < 0.0 || u >= 1.0) continue;
+        highp vec4 axisV = decalTexel(rec + 2);
+        highp float v = dot(d, axisV.xyz) + 0.5;
+        if(v < 0.0 || v >= 1.0) continue;
+        float fade = clamp((dot(surfaceNormal, axisN.xyz) - axisV.w) / DECAL_FACE_FADE, 0.0, 1.0);
+        if(fade <= 0.0) continue;
+
+        highp vec4 frame = decalTexel(rec + 4);
+        highp vec2 px = min(floor(vec2(u, v) * frame.zw), frame.zw - 1.0);
+        vec4 texel = texelFetch(u_decalAtlas, ivec2(frame.xy + px), 0);
+        vec4 tint = decalTexel(rec + 5);
+        float a = texel.a * tint.a * centre.w * fade;
+        // A transparent texel is not a layer: it must not use up the budget.
+        if(a <= 0.0) continue;
+        vec3 rgb = texel.rgb * tint.rgb * (remaining * a);
+        accRgb += rgb;
+        // A decal on top covers the glow of the ones under it, as it covers
+        // their colour.
+        accEmission += rgb * axisU.w;
+        remaining *= 1.0 - a;
+        applied++;
+        if(applied >= MAX_DECALS_PER_FRAGMENT || remaining < 0.004) break;
+    }
+    albedoRgb = albedoRgb * remaining + accRgb;
+    emissionAdd = emissionAdd * remaining + accEmission;
+}
+
 // Sprite palette remap: matches the texel's exact 8-bit RGB and replaces its
 // colour and/or scales its alpha. Runs on the raw sampled albedo, before
 // lighting, fog styling and tint, so everything downstream sees the result;
@@ -1196,6 +1310,13 @@ void main() {
             }
         }
 
+        // Decals: blended into albedo here, before any lighting, so everything
+        // below treats them as part of the surface. See applyDecals.
+        vec3 decalAlbedo = albedo.rgb;
+        vec3 decalEmission = vec3(0.0);
+        applyDecals(decalAlbedo, decalEmission, v_worldPos, baseNormal);
+        albedo.rgb = decalAlbedo;
+
         // Dynamic lighting
         vec3 lighting = computeLighting(finalNormal, v_worldPos);
 
@@ -1237,6 +1358,7 @@ void main() {
         vec3 cellColor = albedo.rgb * lighting
                        + emissionSample * v_emission
                        + highlight
+                       + decalEmission
                        + cellSpecular;
 
         // Fog-of-war tiered styling: blend from the never-viewed/memory style

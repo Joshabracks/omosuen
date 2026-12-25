@@ -87,6 +87,31 @@ function updateActiveStatus(text) {
   if (el) el.innerHTML = text;
 }
 
+// ── Animation cues ──────────────────────────────────────────────────────────
+//
+// Every animation carries two cues: 'loop-start' on position 0 and 'mid' on its
+// middle frame. The controller broadcasts each one as an ANIMATION_CUE_MESSAGE
+// through the scene-root messenger when it ENTERS that position; the listener
+// below counts them. `window.cueLog` is there for the console.
+
+const cueLog = { counts: {}, last: null, total: 0 };
+window.cueLog = cueLog;
+
+Omosuen.registerMethod('message-listener', 'spriteTestCue', (env) => {
+  const { cue, at, animation, controller } = env.body;
+  cueLog.counts[cue] = (cueLog.counts[cue] || 0) + 1;
+  cueLog.total++;
+  cueLog.last = { cue, at, animation, controller: controller.name };
+  const el = document.getElementById('cue-status');
+  if (el) {
+    el.textContent =
+      `last cue: ${cue} @${at} · ` +
+      Object.entries(cueLog.counts)
+        .map(([name, n]) => `${name} ×${n}`)
+        .join(', ');
+  }
+});
+
 // ── UI ───────────────────────────────────────────────────────────────────────
 
 Omosuen.registerHtmlConstructor('spriteTest', () => {
@@ -102,6 +127,7 @@ Omosuen.registerHtmlConstructor('spriteTest', () => {
 
             <div class="sidebar-section">
                 <div id="active-anim" class="sidebar-status">Loading…</div>
+                <div id="cue-status" class="sidebar-status">no cue yet</div>
             </div>
 
             <div class="sidebar-section">
@@ -216,6 +242,10 @@ async function selectAnimation(scene, file) {
           frames: Array.from({ length: frameCount }, (_, i) => i),
           frameRate: FRAME_RATE,
           loop: true,
+          cues: [
+            { at: 0, name: 'loop-start' },
+            { at: Math.floor(frameCount / 2), name: 'mid' },
+          ],
         },
       ],
       channels: ['albedo'],
@@ -296,6 +326,16 @@ export async function createScene() {
     ],
   });
   scene.addComponent(ui);
+
+  // Scene-root messenger: every controller below sends its cues through it,
+  // and it carries the one listener that receives them.
+  const messenger = await Omosuen.newComponent('messenger', {
+    name: 'Sprite Test Messenger',
+    listeners: [
+      { pattern: Omosuen.ANIMATION_CUE_MESSAGE, callbackKey: 'spriteTestCue' },
+    ],
+  });
+  scene.addComponent(messenger);
 
   // Load ONLY the default animation into the atlas initially.
   await selectAnimation(scene, DEFAULT_FILE);

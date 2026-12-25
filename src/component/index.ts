@@ -46,6 +46,8 @@ export type {
   AnimationControllerT as animation_controller,
   AnimationControllerMethods,
   Animation,
+  AnimationCue,
+  AnimationCueBody,
   AnimationState,
 } from './animation-controller';
 export type {
@@ -96,6 +98,20 @@ export type {
   VisibilityVolumeMethods,
 } from './visibility-volume';
 export type {
+  DecalManagerT as decal_manager,
+  DecalManagerMethods,
+} from './decal-manager';
+export type {
+  DecalRecord,
+  DecalInit,
+  DecalPatch,
+} from './decal-manager/records';
+export type {
+  DecalLook,
+  DecalMemoryState,
+  HeldDecal,
+} from './fog-of-war/decal-memory-state';
+export type {
   FogOfWarT as fog_of_war,
   FogOfWarMethods,
   FogOfWarStyle,
@@ -135,6 +151,7 @@ export { ComponentUnique } from './types';
 
 // Export messenger constants for developer use
 export { ALL_MESSAGES, ANY_MESSAGES } from './messenger/types';
+export { ANIMATION_CUE_MESSAGE } from './animation-controller/types';
 
 // Export cell-map utility functions
 export { createDefaultCellData, packCell, unpackCell } from './cell-map';
@@ -185,6 +202,7 @@ export { SpeedDialSerializer } from './speed-dial/data';
 export { LightSerializer } from './light/data';
 export { VisionSourceSerializer } from './vision-source/data';
 export { VisibilityVolumeSerializer } from './visibility-volume/data';
+export { DecalManagerSerializer } from './decal-manager/data';
 export { FogOfWarSerializer } from './fog-of-war/data';
 export { AudioTrackSerializer } from './audio-track/data';
 export { AudioEffectSerializer } from './audio-effect/data';

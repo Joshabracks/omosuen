@@ -224,6 +224,72 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   **raw** component objects (`rawOf`, resolved in `collect-renderables`'s `spriteDraw`), which is
   read-only by contract — writes still go through the Proxy. `test:sprite-batch` pins the sort's
   stability and the palette-table addressing.
+- **Decals are records in a manager, not components.** A `decal-manager` component
+  (`src/component/decal-manager/`, GLOBAL-unique) owns every decal in the scene as a plain,
+  JSON-safe `DecalRecord` carrying its own world `position`, addressed by a string id:
+  `addDecal(init) → id` / `addDecals` / `setDecal(id, patch)` / `removeDecal(id)` /
+  `getDecal(id)` (a copy). Don't make a decal a component again: a component per decal means a
+  nexus and a transform per decal, and at 5,000 that scene-tree overhead measured several times
+  the cost of drawing them. The records live at module level in `records.ts` (a leaf module), in
+  a set keyed by the manager's **raw** object — always `decalSetOf(rawOf(manager))`, since a
+  Proxy is a different key and silently yields an empty set (the serializer shipped that bug
+  once). The manager has no data fields and an empty `PROPERTY_ALLOWLIST`; its decals are saved
+  and loaded with it, ids included. **Never mutate a record in place**: the set's `version` and
+  change log (`changed` / `removed` / `logOverflow`) are the only change signals, and nothing
+  re-reads a set whose version has not moved.
+- **A decal is drawn by the terrain shader, with no geometry.** The image is projected along
+  `normal` onto whatever cell-map surface lies within `depth` of `position`. `unified.frag`'s
+  `applyDecals` blends decals into terrain albedo **before lighting** in the cell pass (mode 0
+  only), so they are lit, shadowed, fog-styled and pixelated with the ground and follow smoothed
+  terrain and custom shapes with nothing to keep in sync with remeshing. The GPU store
+  (`camera/render/decal-store.ts`, a leaf module) is ONE RGBA32F texture: XZ bin words first,
+  then 6-texel records. The record layout is hard-coded again in `unified.frag` — change both
+  together, and `decalSamplesAt` (the CPU mirror `test:decals` pins against a linear scan). It
+  reuses `buildShapeGrid`; looks are sorted by `renderOrder` first so bin order is draw order.
+  The shader walks a bin **backwards** and composites top-down, so past
+  `MAX_DECALS_PER_FRAGMENT` (8) it is the bottom layers that drop. Limits, all deliberate:
+  **the unified program now uses all 16 guaranteed samplers** (decals took units 10/11, which is
+  why bins and records share a texture — a new sampler needs one freed first); all decals in a
+  pass must be on **one atlas page** (the majority page wins, the rest are skipped with one
+  warning); albedo only; the projection is planar, so a decal does not wrap a floor-to-wall
+  corner; the steep-face cutoff (`faceCutoff`) tests the interpolated surface normal, not
+  `v_trueFaceDir`, so it fades smoothly across smoothed terrain; and any change to what is
+  *drawn* rebuilds and re-uploads the whole store (about 3.5 ms at 5,000 decals), so a decal
+  animated every frame is paid for by the total count.
+- **Decals are fog-tracked by a presentation layer, never by the shader.**
+  `decal-manager/presentation.ts` (a leaf module) mirrors `cell-map/deferred-presentation.ts`:
+  the record is always authoritative, and what is drawn is each decal's **presented look**,
+  which catches up only when the decal's place is observed (centre or any corner). A decal added
+  out of sight is not drawn, a changed one keeps its old look, a removed or moved one leaves a
+  **ghost** at the old place until that place is seen. The shader only ever receives presented
+  looks and knows nothing about memory. Looks store texture key + frame, never atlas UVs, so an
+  atlas repack cannot corrupt them. Whether tracking is on comes from the **renderer** (a live
+  fog-of-war component with `memory !== 'none'`), not from whether the predicate is installed,
+  and the decal predicate fails **closed** before fog's first sweep — terrain's fails open, but
+  a decal that flashes on screen at scene start is a leak. Cost follows change, not count: a
+  frame with no set change re-reads nothing, a change re-reads only the logged records, and
+  decals waiting to be seen are rejected against fog's per-shape XZ bounds
+  (`DecalVisionBounds`) before the real test, which is budgeted per frame. Known limits: a decal
+  presents whole (one corner seen reveals all of it), a reveal is a pop, and `memory: 'none'`
+  keeps no decal memory. Games that save their own state use `fogOfWar.exportDecalMemory()` /
+  `importDecalMemory(state)` / `clearDecalMemory()` (`fog-of-war/decal-memory-state.ts`); held
+  looks are keyed by **decal id**, so a rebuilt scene only has to give its decals the ids they
+  had (no id map, unlike phantoms). Import after the decals exist, and call `clearDecalMemory()`
+  for an authored map that should start with its decals already known — without either, a fresh
+  fog scene shows no decal until it is seen. `test:decal-presentation` pins the rules and the
+  record store; the browser scene `test/scenes/decal-test.js` pins them on real pixels.
+- **Animation cues are messenger broadcasts, sent when a frame position is entered.**
+  `Animation.cues` (`{ at, name }`, `at` = position in `frames`) go out as
+  `ANIMATION_CUE_MESSAGE` with body `{ cue, at, animation, controller }`; there is no handler key
+  on the animation or the controller. The frame-advance loop lives in
+  `animation-controller/playback.ts` (a leaf module, so `test:animation-cues` runs it under bare
+  `tsx`): `advanceFrames` reports every position entered, and `methods.ts` turns the cues on
+  them into broadcasts through the nearest messenger up the tree (`resolveCueMessenger`; a miss
+  is not cached, so a messenger added later is picked up). The loop polls messages after render,
+  so a cue raised in `update` is delivered in the same frame. `normalizeAnimation` is the single
+  statement of the per-animation defaults; a new `Animation` field goes there, and in
+  `freezeAnimation` if it is an object. To cue a shared set use `animationMap.setCues`, which
+  swaps in a new frozen animation; `controller.setCues` detaches the controller from the map.
 - **Never pause a real entity's nexus to "freeze" it for rendering.** An earlier fog-of-war
   sprite-tracking build stopped a tracked sprite's stale ghost from drifting by setting
   `nexus.paused = true` on the tracked sprite's own nexus while it was out of sight — which
@@ -274,6 +340,9 @@ npm run lint               # eslint . --ext .ts  (must stay clean)
 npm run test:wasm          # WASM solidity golden suite
 npm run test:wasm-mesh     # WASM mesher golden suite
 npm run test:wasm-audio    # WASM audio golden suite
+npm run test:decals        # decal store: binning + projection mirror
+npm run test:decal-presentation  # decal fog tracking rules
+npm run test:animation-cues  # frame-advance loop + cue rules
 ```
 
 Run the demo harness over HTTP (ES modules don't load from `file://`):

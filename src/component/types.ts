@@ -155,6 +155,7 @@ export type COMPONENT_TYPE =
   | 'light'
   | 'vision-source'
   | 'visibility-volume'
+  | 'decal-manager'
   | 'audio-track'
   | 'audio-effect'
   | 'audio-player';

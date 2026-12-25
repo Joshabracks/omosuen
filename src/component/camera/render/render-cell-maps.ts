@@ -18,6 +18,7 @@ import {
   getVisibilityFrame,
 } from './visibility-uniforms';
 import { sweepExploredCells } from './explored-sweep';
+import { bindDecalUniforms } from './decal-uniforms';
 import { fogUsesExploredHistory, setFogUniforms } from './fog-uniforms';
 import { computeSolidityMap } from './visibility-mask';
 import { cellStoreGeneration } from './wasm';
@@ -986,6 +987,9 @@ export function renderCellMaps(
   const fogUseLineOfSight = fogOfWar?.visionMode !== 'distance';
 
   bindVisibilityUniforms(gl, camera.id!, fogUseLineOfSight);
+
+  // Decals: the store built this frame by prepareDecalFrame (render/index.ts).
+  bindDecalUniforms(gl, camera);
 
   // Set fog-of-war style config (fog-of-war is a GLOBAL component -- at most
   // one per scene). No component in the scene = the shader's own defaults

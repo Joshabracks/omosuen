@@ -14,6 +14,9 @@ import { renderCellMaps, snapCameraPosition } from './render-cell-maps';
 import { allocateCameraTargets } from './framebuffers';
 import { uploadAtlasTextures, uploadAtlasDelta } from './atlas-textures';
 import { prepareVisibilityFrame } from './visibility-uniforms';
+import { prepareDecalFrame } from './decal-uniforms';
+import { getFrameCount } from '../../../loop/manager';
+import { rawOf } from '../../types';
 import type {
   VisibilityCellInfo,
   VisibilitySelector,
@@ -125,6 +128,7 @@ export function render(camera: CameraT, _deltaTime: number): void {
   const {
     sprites,
     spriteDraw,
+    decalSets,
     cellMaps,
     lights,
     visionSources,
@@ -315,6 +319,22 @@ export function render(camera: CameraT, _deltaTime: number): void {
       atlasManager._releaseScheduled = false;
     });
   }
+
+  // Decals: bring fog-of-war's presented looks up to date, then rebuild and
+  // upload the decal store only if what is drawn changed. After the atlas
+  // block above so frames resolve against the layout the GPU now holds.
+  // `tracking` comes from the fog component itself rather than from whether
+  // its observation predicate is installed yet -- see decal-manager/presentation.ts.
+  prepareDecalFrame(gl, camera.id!, {
+    scene: rawOf(sceneRoot),
+    frame: getFrameCount(),
+    sets: decalSets,
+    tracking:
+      !!fogOfWar && fogOfWar._disposed !== true && fogOfWar.memory !== 'none',
+    textureMaps: textureMapCache,
+    atlasVersion: atlasManager?.atlasVersion ?? -1,
+    cell: visCell,
+  });
 
   // The loop's `render` phase is one opaque bucket, and the cell-map sub-
   // timings inside renderCellMaps only cover its streaming/upload work -- not

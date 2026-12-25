@@ -27,6 +27,7 @@ Omosuen.registerHtmlConstructor('mainMenu', (overlay) => {
                 <button id="btn-channel-pack-test" class="menu-button">Channel Pack Test</button>
                 <button id="btn-cell-region-test" class="menu-button">Cell Region Test</button>
                 <button id="btn-screen-pick-test" class="menu-button">Screen Pick Test</button>
+                <button id="btn-decal-test" class="menu-button">Decal Test</button>
                 <button id="btn-audio-test" class="menu-button">Audio Test Scene</button>
                 <button id="btn-speed-dial-test" class="menu-button">Speed-Dial Test</button>
                 <button id="btn-multi-camera-test" class="menu-button">Multi-Camera Test</button>
@@ -105,6 +106,11 @@ Omosuen.registerBinding('loadCellRegionTest', async (event) => {
 Omosuen.registerBinding('loadScreenPickTest', async (event) => {
     console.log('Loading Screen Pick Test scene...');
     await Omosuen.switchScene('screen-pick-test');
+});
+
+Omosuen.registerBinding('loadDecalTest', async (event) => {
+    console.log('Loading Decal Test scene...');
+    await Omosuen.switchScene('decal-test');
 });
 
 Omosuen.registerBinding('loadAudioTest', async (event) => {
@@ -205,6 +211,11 @@ export async function createScene() {
                 selector: '#btn-screen-pick-test',
                 onActions: ['click'],
                 methodKey: 'loadScreenPickTest'
+            },
+            {
+                selector: '#btn-decal-test',
+                onActions: ['click'],
+                methodKey: 'loadDecalTest'
             },
             {
                 selector: '#btn-audio-test',

@@ -114,6 +114,16 @@ import {
   PROPERTY_ALLOWLIST as DecalManagerPropertyAllowlist,
 } from './decal-manager';
 import {
+  ParticleManager,
+  builder as particleManagerBuilder,
+  PROPERTY_ALLOWLIST as ParticleManagerPropertyAllowlist,
+} from './particle-manager';
+import {
+  ParticleEmitter,
+  builder as particleEmitterBuilder,
+  PROPERTY_ALLOWLIST as ParticleEmitterPropertyAllowlist,
+} from './particle-emitter';
+import {
   FogOfWar,
   builder as fogOfWarBuilder,
   PROPERTY_ALLOWLIST as FogOfWarPropertyAllowlist,
@@ -184,6 +194,8 @@ export const BUILDERS: Record<COMPONENT_TYPE, Function> = {
   'vision-source': visionSourceBuilder,
   'visibility-volume': visibilityVolumeBuilder,
   'decal-manager': decalManagerBuilder,
+  'particle-manager': particleManagerBuilder,
+  'particle-emitter': particleEmitterBuilder,
   'fog-of-war': fogOfWarBuilder,
   'audio-track': audioTrackBuilder,
   'audio-effect': audioEffectBuilder,
@@ -223,6 +235,8 @@ export const MethodRegistry: Record<
   'vision-source': VisionSource,
   'visibility-volume': VisibilityVolume,
   'decal-manager': DecalManager,
+  'particle-manager': ParticleManager,
+  'particle-emitter': ParticleEmitter,
   'fog-of-war': FogOfWar,
   'audio-track': AudioTrack,
   'audio-effect': AudioEffect,
@@ -268,6 +282,8 @@ export const PROPERTY_ALLOWLIST: Record<COMPONENT_TYPE, string[]> = {
   'vision-source': VisionSourcePropertyAllowlist,
   'visibility-volume': VisibilityVolumePropertyAllowlist,
   'decal-manager': DecalManagerPropertyAllowlist,
+  'particle-manager': ParticleManagerPropertyAllowlist,
+  'particle-emitter': ParticleEmitterPropertyAllowlist,
   'fog-of-war': FogOfWarPropertyAllowlist,
   'audio-track': AudioTrackPropertyAllowlist,
   'audio-effect': AudioEffectPropertyAllowlist,

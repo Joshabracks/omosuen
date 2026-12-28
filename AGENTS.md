@@ -278,6 +278,58 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   for an authored map that should start with its decals already known — without either, a fresh
   fog scene shows no decal until it is seen. `test:decal-presentation` pins the rules and the
   record store; the browser scene `test/scenes/decal-test.js` pins them on real pixels.
+- **Particles are stateless records in a manager; nothing visits a particle on the CPU.** A
+  `particle-manager` (`src/component/particle-manager/`, GLOBAL-unique) owns one pool. A record
+  is written ONCE, at spawn (`pool.ts`: 3 RGBA32F texels — position + birth, velocity + lifetime,
+  seed / effect row / emitter row / size); `particle.vert` derives everything else from
+  `age = emitter clock − birth` with a closed-form motion (`motion.ts` is the CPU mirror
+  `test:particle-motion` pins against numerical integration). So there is no per-particle update,
+  no collision response, no trail, and a spawn is the only record upload — don't add per-frame
+  particle state; a new behaviour must be a function of age, the record and the effect row. An
+  **effect** is data (`effect.ts`: `registerParticleEffect` or the manager's own `effects`),
+  normalized once and packed into a 48-texel row; an **emitter row** (`records.ts`, 4 texels)
+  carries a clock, fog visibility, tint, flags, position and four light indices. Every emitter —
+  component, static, or a burst that is fog-tracked or lit — has its own row and its **own
+  clock**, which is what makes a paused nexus or a `speed-dial` freeze or slow its particles for
+  free. **A reused row keeps its clock** (`initEmitterRow`): the last owner's records are dead
+  only because their end time is behind it, and resetting it to zero replays every one of them —
+  a bug that shipped mid-build and showed up as bursts reappearing in the fog. The three layouts
+  are hard-coded again in `particle.vert`; change each with its module. Effect durations are
+  milliseconds, rates and speeds per second, angles degrees. Like decals, state lives at module
+  level keyed by the manager's **raw** object (`particleSetOf(rawOf(manager))`).
+- **Particles have their own program and their own texture units.** The unified program has no
+  sampler to spare, so `render-particles.ts` builds a second program (and its own VAO) per
+  camera, sharing the projection and depth maths with `unified.vert` through
+  `shader/chunks/projection.glsl` (`#include "projection"`, expanded by `compose-shader.ts`) —
+  there must be exactly one statement of that depth, since a particle's is compared against what
+  the cell pass wrote. `depth-frame.ts` is likewise the one statement of the window bounds both
+  the sprite and particle passes feed it. Units: 16 records, 17 emitters, 18 effects, 19 lights,
+  20 atlas page; it also reads depth on 2, solidity on 3 and the visibility shapes on 12/13 where
+  the unified program keeps them. Output is **colour only** (`drawBuffers [0, NONE, NONE]`), so a
+  particle never stamps the id/aux masks post effects read, and premultiplied, so one blend
+  function serves alpha and additive in one draw. The pool has **two regions**: an overlay ring
+  (drawn in one call after the sprites) and a slab-allocated world region, where each world-layer
+  emitter or burst is a `ParticleDrawUnit` that `renderSprites` sorts among the sprites by ONE
+  depth key and draws by switching program mid-pass (`enterParticlePass` /
+  `leaveParticlePassForSprites`). Sorting is per unit, never per particle.
+- **Everything the renderer decides for particles on the CPU is per emitter row, per camera, per
+  frame** — which is why the emitter table is re-uploaded per camera. `particle-fog.ts` runs
+  `computeFogVisibility` at each `EMITTER_FLAG_FOG` row (`fog: 'emitter'`, the default: hidden
+  with its place, same predicate as a sprite, fails open with no committed window);
+  `fog: 'particle'` is a radial test in the vertex shader with **no line of sight**; particles
+  have no fog memory under any `memory` mode. `particle-lights.ts` gives each `EMITTER_FLAG_LIT`
+  row its four nearest point/spot lights from a light data texture (`lights.ts`: directional
+  light is folded into one base colour as it falls on level ground, since a billboard has no
+  normal) and builds nothing when no row is lit. `particle-frames.ts` writes atlas rects for
+  textured effects into the effect table — **one atlas page** per camera, an effect on another
+  page falls back to its plain shape with one warning; flipbooks hold at most 16 frames.
+  `killOnSolid` needs the solidity texture, which the cell pass otherwise keeps current only for
+  fog and depth cues — `particlesNeedSolidity` forces it, and forgetting that makes the flag a
+  silent no-op. Known limits: `softness` fades in terrain-pixel steps (depth is base-resolution);
+  a `killOnSolid` particle that passes through a wall shows again beyond it; a `camera-volume`
+  emitter follows the FIRST camera only; a lit particle far from its emitter can miss a light.
+  `test:particle-effect` / `-records` / `-motion` / `-emitters` / `-lights` pin the leaf modules;
+  the browser scene `test/scenes/particle-test.js` exercises the rest on real pixels.
 - **Animation cues are messenger broadcasts, sent when a frame position is entered.**
   `Animation.cues` (`{ at, name }`, `at` = position in `frames`) go out as
   `ANIMATION_CUE_MESSAGE` with body `{ cue, at, animation, controller }`; there is no handler key
@@ -343,6 +395,11 @@ npm run test:wasm-audio    # WASM audio golden suite
 npm run test:decals        # decal store: binning + projection mirror
 npm run test:decal-presentation  # decal fog tracking rules
 npm run test:animation-cues  # frame-advance loop + cue rules
+npm run test:particle-effect    # effect normalizing, packing, presets
+npm run test:particle-records   # pool, emitter rows, bursts, clock rebase
+npm run test:particle-motion    # closed-form motion vs integration, reach
+npm run test:particle-emitters  # continuous + static emitters, camera volume
+npm run test:particle-lights    # lit effects: nearest-light pick + shading
 ```
 
 Run the demo harness over HTTP (ES modules don't load from `file://`):

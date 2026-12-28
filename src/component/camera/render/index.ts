@@ -7,6 +7,16 @@ import { AtlasManagerT } from '../../atlas-manager';
 import { CameraT } from '../data';
 import { Camera } from '../methods';
 import { renderSprites } from './render-sprites';
+import {
+  hasOverlayParticles,
+  hasWorldParticles,
+  particlesNeedSolidity,
+  renderParticleOverlay,
+} from './render-particles';
+import type { ParticlePass } from './render-particles';
+import { prepareParticleFog } from './particle-fog';
+import { prepareParticleLights } from './particle-lights';
+import { prepareParticleFrames } from './particle-frames';
 import { renderUpscale } from './post-process';
 import { renderPresent } from './present';
 import { renderPostChain } from './post-chain';
@@ -129,6 +139,7 @@ export function render(camera: CameraT, _deltaTime: number): void {
     sprites,
     spriteDraw,
     decalSets,
+    particleSets,
     cellMaps,
     lights,
     visionSources,
@@ -244,7 +255,12 @@ export function render(camera: CameraT, _deltaTime: number): void {
   });
 
   // Early return if nothing to render
-  if (sprites.length === 0 && cellMaps.length === 0) {
+  if (
+    sprites.length === 0 &&
+    cellMaps.length === 0 &&
+    !hasOverlayParticles(particleSets) &&
+    !hasWorldParticles(particleSets)
+  ) {
     // Still need to display the empty framebuffer
     renderUpscale(camera, viewport, gl, subPixelOffset);
     renderPresent(camera, viewport, gl);
@@ -362,6 +378,7 @@ export function render(camera: CameraT, _deltaTime: number): void {
       heightScale,
       cosYaw,
       sinYaw,
+      particlesNeedSolidity(particleSets),
     );
     if (profiling) {
       recordComponentUpdate(
@@ -388,8 +405,41 @@ export function render(camera: CameraT, _deltaTime: number): void {
 
   // PHASE 3: Render sprites into the composite target at full resolution (no
   // pixelation), over the upscaled cell image.
+  // Particle fog: this camera's visibility of every fog-tracked emitter,
+  // written into the emitter tables before either particle layer draws.
+  prepareParticleFog(particleSets, firstCellMap, fogOfWar);
+  // And the scene lights nearest every `lit` emitter.
+  prepareParticleLights(particleSets, lights);
+  // And where the atlas has put the frames of every textured effect.
+  const particleAtlasPage =
+    particleSets.length > 0
+      ? prepareParticleFrames(
+          particleSets,
+          textureMapCache,
+          camera.glResources.atlasTextures,
+          atlasManager?.config.atlasSize ?? 1024,
+        )
+      : -1;
+
   const spritesT0 = profiling ? performance.now() : 0;
-  if (sprites.length > 0) {
+  // World-layer particles are sorted and drawn among the sprites, so the
+  // sprite pass also runs for a scene that has those and no sprite.
+  const worldParticles = hasWorldParticles(particleSets);
+  const particlePass: ParticlePass = {
+    camera,
+    viewport,
+    cellMaps,
+    transform,
+    gl,
+    subPixelOffset,
+    frame: getFrameCount(),
+    atlasPage: particleAtlasPage,
+    sinA,
+    heightScale,
+    cosYaw,
+    sinYaw,
+  };
+  if (sprites.length > 0 || worldParticles) {
     renderSprites(
       camera,
       viewport,
@@ -405,6 +455,8 @@ export function render(camera: CameraT, _deltaTime: number): void {
       heightScale,
       cosYaw,
       sinYaw,
+      worldParticles ? particlePass : null,
+      particleSets,
     );
   }
   if (profiling) {
@@ -413,6 +465,19 @@ export function render(camera: CameraT, _deltaTime: number): void {
       camera.name,
       'camera:renderSprites',
       performance.now() - spritesT0,
+    );
+  }
+
+  // PHASE 3b: Overlay particles, over the sprites and hidden only by terrain.
+  // Costs a sweep and a loop over the managers when there is nothing to draw.
+  const particlesT0 = profiling ? performance.now() : 0;
+  renderParticleOverlay(particlePass, particleSets);
+  if (profiling) {
+    recordComponentUpdate(
+      cameraId,
+      camera.name,
+      'camera:renderParticles',
+      performance.now() - particlesT0,
     );
   }
 

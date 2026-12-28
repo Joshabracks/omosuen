@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>loading</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <!--
+      Loads one test scene directly, for scripted checks (headless screenshots).
+      Usage: scene-check.html#cellmap-test (the test server's clean-URL redirect drops a query string)
+      document.title becomes "ready" once the scene is running, or "error: ..."
+      on a failure; console errors are appended to it.
+    -->
+    <script src="./dev/omosuen.js"></script>
+    <script type="module">
+        const Omosuen = window.Omosuen;
+        const errors = [];
+        const originalError = console.error;
+        console.error = (...args) => {
+            errors.push(args.map(String).join(' '));
+            document.title = `error: ${errors.join(' | ')}`;
+            originalError(...args);
+        };
+        const scene = new URLSearchParams(location.search).get('scene') || location.hash.slice(1) || 'cellmap-test';
+        try {
+            await Omosuen.init({
+                logSuppression: 5,
+                plugins: [
+                    './dev/image-loader.plugin.js',
+                    './dev/browser-local-storage.plugin.js',
+                    './dev/perf-monitor.plugin.js',
+                ],
+            });
+            Omosuen.registerSceneModule(scene, `/scenes/${scene}.js`);
+            await Omosuen.switchScene(scene);
+            Omosuen.start(60);
+            if (errors.length === 0) document.title = 'ready';
+        } catch (error) {
+            document.title = `error: ${error?.message ?? error}`;
+        }
+    </script>
+</body>
+</html>

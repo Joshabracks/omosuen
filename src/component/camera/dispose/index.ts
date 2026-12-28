@@ -8,6 +8,7 @@ import { clearFogUniformCache } from '../render/fog-uniforms';
 import { clearDecalUniformCache } from '../render/decal-uniforms';
 import { clearSpriteInstanceCache } from '../render/sprite-instances';
 import { clearSpriteUniformCache } from '../render/render-sprites';
+import { clearParticleResources } from '../render/render-particles';
 import { clearRenderablesCache } from '../collect-renderables/index';
 import { disposeCameraTargets } from '../render/framebuffers';
 import { clearPostChainCache } from '../render/post-chain';
@@ -71,6 +72,7 @@ export function dispose(component: ComponentData): void {
   clearDecalUniformCache(gl, camera.id!);
   clearSpriteInstanceCache(gl, camera.id!);
   clearSpriteUniformCache(camera.id!);
+  clearParticleResources(gl, camera.id!);
   clearRenderablesCache(camera.id!);
   clearPostChainCache(gl, camera.id!);
 

@@ -23,6 +23,7 @@ const RENDERABLE_TYPES = new Set<string>([
   'vision-source',
   'visibility-volume',
   'decal-manager',
+  'particle-manager',
   'transform',
 ]);
 

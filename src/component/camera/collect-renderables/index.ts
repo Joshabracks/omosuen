@@ -4,6 +4,8 @@ import { VisionSourceT } from '../../vision-source';
 import { VisibilityVolumeT } from '../../visibility-volume';
 import { decalSetOf } from '../../decal-manager/records';
 import type { DecalSet } from '../../decal-manager/records';
+import { particleSetOf } from '../../particle-manager/records';
+import type { ParticleSet } from '../../particle-manager/records';
 import { NexusT } from '../../nexus';
 import { SpriteT } from '../../sprite';
 import { TransformT } from '../../transform';
@@ -43,6 +45,12 @@ export interface Renderables {
    * never collected: this list changes only when a manager comes or goes.
    */
   decalSets: DecalSet[];
+  /**
+   * The particle set of every particle-manager in the scene (see
+   * particle-manager/records.ts). Like decals, particles are not components:
+   * this list changes only when a manager comes or goes.
+   */
+  particleSets: ParticleSet[];
   cellMaps: CellMapT[];
   lights: LightT[];
   visionSources: VisionSourceT[];
@@ -61,6 +69,7 @@ interface RenderablesCacheEntry extends Renderables {
   visionSourceVersion: number;
   visibilityVolumeVersion: number;
   decalManagerVersion: number;
+  particleManagerVersion: number;
   /** Versions `spriteDraw` was resolved at (it also follows `sprites`). */
   spriteDrawTransformVersion: number;
   spriteDrawVisionSourceVersion: number;
@@ -125,6 +134,7 @@ export function collectRenderables(camera: CameraT): Renderables {
       sprites: [],
       spriteDraw: { rawSprites: [], transforms: [], selfLit: [] },
       decalSets: [],
+      particleSets: [],
       cellMaps: [],
       lights: [],
       visionSources: [],
@@ -144,6 +154,7 @@ export function collectRenderables(camera: CameraT): Renderables {
   const visionSourceVersion = getRenderableVersion('vision-source');
   const visibilityVolumeVersion = getRenderableVersion('visibility-volume');
   const decalManagerVersion = getRenderableVersion('decal-manager');
+  const particleManagerVersion = getRenderableVersion('particle-manager');
   const cached = RENDERABLES_CACHE.get(camera.id!);
 
   // Recursively collect all sprites from the scene root, unless nothing of
@@ -210,6 +221,15 @@ export function collectRenderables(camera: CameraT): Renderables {
           .filter((m: ComponentData) => m._disposed !== true)
           .map((m: ComponentData) => decalSetOf(rawOf(m)));
 
+  // Particles likewise: only the managers are collected.
+  const particleSets =
+    cached && cached.particleManagerVersion === particleManagerVersion
+      ? cached.particleSets
+      : sceneRoot
+          .getComponentsByType('particle-manager', true)
+          .filter((m: ComponentData) => m._disposed !== true)
+          .map((m: ComponentData) => particleSetOf(rawOf(m)));
+
   // Each sprite's transform and self-lit flag. Stale when the sprite list was
   // re-collected, or when a transform / vision-source was added or removed
   // anywhere (either can change the answer for a sprite that did not move).
@@ -231,6 +251,8 @@ export function collectRenderables(camera: CameraT): Renderables {
   if (cached) {
     cached.decalManagerVersion = decalManagerVersion;
     cached.decalSets = decalSets;
+    cached.particleManagerVersion = particleManagerVersion;
+    cached.particleSets = particleSets;
     cached.spriteVersion = spriteVersion;
     cached.cellMapVersion = cellMapVersion;
     cached.lightVersion = lightVersion;
@@ -253,11 +275,13 @@ export function collectRenderables(camera: CameraT): Renderables {
     visionSourceVersion,
     visibilityVolumeVersion,
     decalManagerVersion,
+    particleManagerVersion,
     spriteDrawTransformVersion: transformVersion,
     spriteDrawVisionSourceVersion: visionSourceVersion,
     sprites,
     spriteDraw,
     decalSets,
+    particleSets,
     cellMaps,
     lights,
     visionSources,

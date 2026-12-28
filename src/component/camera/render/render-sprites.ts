@@ -17,6 +17,17 @@ import {
   setLightUniforms,
 } from './light-uniforms';
 import { computeFboUvBridge } from './framebuffers';
+import { createDepthFrame, resolveDepthFrame } from './depth-frame';
+import {
+  drawParticleSlab,
+  enterParticlePass,
+  leaveParticlePassForSprites,
+} from './render-particles';
+import type { ParticlePass } from './render-particles';
+import type {
+  ParticleDrawUnit,
+  ParticleSet,
+} from '../../particle-manager/records';
 import { warnOversizedId } from './render-cell-maps';
 import {
   bindVisibilityUniforms,
@@ -80,13 +91,28 @@ function spritePalette(sprite: SpriteT): PackedPalette | null {
   return packed;
 }
 
-/** Default cell dimensions when no cell-maps are in the scene. */
-const DEFAULT_CELL_SIZE_X = 32;
-const DEFAULT_CELL_SIZE_Y = 16;
-const DEFAULT_CELL_SIZE_Z = 32;
+/** Shared depth bounds (see depth-frame.ts); reused, never retained. */
+const depthFrame = createDepthFrame();
 
-/** Default map dimension when no cell-maps provide actual dimensions. */
-const DEFAULT_MAP_DIMENSION = 20;
+/**
+ * `albedoPage` value marking a batch as a world-layer PARTICLE draw unit
+ * rather than a run of sprites. Its `start` / `count` are then the unit's
+ * records in its set's pool, and its `normalPage` slot holds the unit's index
+ * in `drawUnitSets`.
+ */
+const PARTICLE_BATCH = -2;
+
+/**
+ * How far a particle `reach` world units from its unit's centre can land
+ * from it in projected (iso) units: the projection stretches a world length
+ * by at most ISO_H * sqrt(2) ~ 1.23.
+ */
+const REACH_TO_ISO = 1.25;
+
+// World-layer particle draw units that made this frame's candidate list, and
+// the set each belongs to. Parallel; indexed by (candidate - sprite count).
+const drawUnits: ParticleDrawUnit[] = [];
+const drawUnitSets: ParticleSet[] = [];
 
 /**
  * World-unit padding applied to the camera-relative off-screen reject below,
@@ -339,6 +365,10 @@ export function renderSprites(
   heightScale: number,
   cosYaw: number,
   sinYaw: number,
+  // World-layer particles, sorted and drawn among the sprites. Null pass =
+  // none this frame.
+  particlePass: ParticlePass | null = null,
+  particleSets: ParticleSet[] = [],
 ): void {
   const program = camera.glResources.unifiedProgram;
   if (!program) {
@@ -358,29 +388,15 @@ export function renderSprites(
   // Calculate unified map bounds from all cell-maps for consistent depth sorting
   // Sprites need to use the maximum dimensions across all maps to ensure
   // they depth-sort correctly with all cell-maps in the scene
-  let maxMapWidth = 0;
-  let maxMapHeight = 0;
-  let maxMapDepth = 0;
-  let unifiedCellSizeX = DEFAULT_CELL_SIZE_X;
-  let unifiedCellSizeY = DEFAULT_CELL_SIZE_Y;
-  let unifiedCellSizeZ = DEFAULT_CELL_SIZE_Z;
-
-  for (const cellMap of cellMaps) {
-    maxMapWidth = Math.max(maxMapWidth, cellMap.mapSize.x);
-    maxMapHeight = Math.max(maxMapHeight, cellMap.mapSize.y);
-    maxMapDepth = Math.max(maxMapDepth, cellMap.mapSize.z);
-    // Use the first cell-map's cell size (assume all maps use same cell size)
-    if (cellMap === cellMaps[0]) {
-      unifiedCellSizeX = cellMap.cellSize.x;
-      unifiedCellSizeY = cellMap.cellSize.y;
-      unifiedCellSizeZ = cellMap.cellSize.z;
-    }
-  }
-
-  // Fallback to reasonable defaults if no cell-maps found
-  if (maxMapWidth === 0) maxMapWidth = DEFAULT_MAP_DIMENSION;
-  if (maxMapHeight === 0) maxMapHeight = DEFAULT_MAP_DIMENSION;
-  if (maxMapDepth === 0) maxMapDepth = DEFAULT_MAP_DIMENSION;
+  // (Resolved by depth-frame.ts, which the particle passes share: all three
+  // must hand the shader the same bounds.)
+  const depth = resolveDepthFrame(cellMaps, depthFrame);
+  const maxMapWidth = depth.windowX;
+  const maxMapHeight = depth.windowY;
+  const maxMapDepth = depth.windowZ;
+  const unifiedCellSizeX = depth.cellSizeX;
+  const unifiedCellSizeY = depth.cellSizeY;
+  const unifiedCellSizeZ = depth.cellSizeZ;
 
   // Enable blending so transparent sprite pixels show cells underneath
   gl.enable(gl.BLEND);
@@ -479,18 +495,7 @@ export function renderSprites(
   // unifiedCellSizeX/Y/Z above).
   const originCellMap = cellMaps[0];
   const windowOrigin = originCellMap?.window.origin;
-  gl.uniform3f(
-    u_worldOffset,
-    originCellMap && windowOrigin
-      ? windowOrigin.cx * originCellMap.chunkSize.x * originCellMap.cellSize.x
-      : 0,
-    originCellMap && windowOrigin
-      ? windowOrigin.cy * originCellMap.chunkSize.y * originCellMap.cellSize.y
-      : 0,
-    originCellMap && windowOrigin
-      ? windowOrigin.cz * originCellMap.chunkSize.z * originCellMap.cellSize.z
-      : 0,
-  );
+  gl.uniform3f(u_worldOffset, depth.offsetX, depth.offsetY, depth.offsetZ);
 
   // Window origin in CELL units, for isRayBlocked's bounds check and
   // isCellSolid's addressing. Set here for the same reason as u_worldOffset
@@ -813,6 +818,47 @@ export function renderSprites(
     drawCount++;
   }
 
+  // World-layer particle draw units join the same candidate list, one entry
+  // each, keyed by the depth of the unit's centre: a whole emitter (or burst)
+  // sorts as one item. Candidates from `spriteCandidates` up are units. A unit
+  // at exactly a sprite's depth sorts after it (the sort is stable), so smoke
+  // rising from an entity's own position draws over it.
+  const spriteCandidates = drawCount;
+  let unitCount = 0;
+  if (particlePass) {
+    for (let pi = 0; pi < particleSets.length; pi++) {
+      const set = particleSets[pi];
+      if (set.drawUnits.size === 0) continue;
+      for (const unit of set.drawUnits) {
+        if (unit.slab.used === 0) continue;
+        const p = unit.position;
+        const pRx = p.x * cosYaw + p.z * sinYaw;
+        const pRz = -p.x * sinYaw + p.z * cosYaw;
+        // The same off-screen reject as a sprite, widened by how far the
+        // unit's particles can be from its centre.
+        const pad = unit.reach * REACH_TO_ISO;
+        const isoX = ISO_H * (pRx - pRz);
+        const isoY = sinA * (pRx + pRz) - heightScale * p.y;
+        if (
+          Math.abs(isoX - camIsoX) > halfW + pad ||
+          Math.abs(isoY - camIsoY) > halfH + pad
+        ) {
+          continue;
+        }
+        if (drawCount >= drawDepths.length) {
+          const grown = new Float64Array(drawDepths.length * 2);
+          grown.set(drawDepths);
+          drawDepths = grown;
+        }
+        drawUnits[unitCount] = unit;
+        drawUnitSets[unitCount] = set;
+        drawDepths[drawCount] = pRx + heightScale * p.y + pRz;
+        drawCount++;
+        unitCount++;
+      }
+    }
+  }
+
   // Sprite-vs-sprite order is pure draw order (the sprite pass has the depth test
   // disabled). Stable-sort back-to-front by depth (larger depth = nearer the camera =
   // drawn last/on top). Stable, so a composited entity's layers (equal depth)
@@ -845,6 +891,38 @@ export function renderSprites(
 
   for (let oi = 0; oi < drawCount; oi++) {
     const di = order[oi];
+    if (di >= spriteCandidates) {
+      // A particle draw unit: it ends the current run of sprites and is a
+      // batch of its own. No instance record is written for it.
+      if (instanceCount > batchStart) {
+        pushBatch(
+          batchCount++,
+          batchStart,
+          instanceCount - batchStart,
+          albedoPage,
+          normalPage,
+          emissionPage,
+          materialPage,
+        );
+      }
+      batchStart = instanceCount;
+      albedoPage = -1;
+      normalPage = -1;
+      emissionPage = -1;
+      materialPage = -1;
+      const unitIndex = di - spriteCandidates;
+      const slab = drawUnits[unitIndex].slab;
+      pushBatch(
+        batchCount++,
+        slab.start,
+        slab.used,
+        PARTICLE_BATCH,
+        unitIndex,
+        -1,
+        -1,
+      );
+      continue;
+    }
     const sprite = drawSprites[di];
     const spriteTransform = drawTransforms[di];
     const isMemory = drawIsMemory[di];
@@ -1136,7 +1214,9 @@ export function renderSprites(
     instanceCount > 0
       ? uploadSpriteInstances(gl, camera.id!, instanceCount)
       : null;
-  if (uploaded) {
+  if (uploaded || unitCount > 0) {
+    // True while the particle program is current (see render-particles.ts).
+    let inParticles = false;
     let boundAlbedo = -1;
     let boundNormal = -1;
     let boundEmission = -1;
@@ -1147,6 +1227,29 @@ export function renderSprites(
       const batchNormal = batches[o + 3];
       const batchEmission = batches[o + 4];
       const batchMaterial = batches[o + 5];
+
+      if (batchAlbedo === PARTICLE_BATCH) {
+        // A world-layer particle unit, in its place in the draw order. The
+        // switch touches no texture unit below 16 and no attribute state, so
+        // the page bindings tracked above stay valid across it.
+        if (!particlePass) continue;
+        if (!inParticles) {
+          if (!enterParticlePass(particlePass)) continue;
+          inParticles = true;
+        }
+        drawParticleSlab(
+          particlePass,
+          drawUnitSets[batchNormal],
+          batches[o],
+          batches[o + 1],
+        );
+        continue;
+      }
+      if (!uploaded) continue;
+      if (inParticles) {
+        leaveParticlePassForSprites(gl, program);
+        inParticles = false;
+      }
 
       if (batchAlbedo !== boundAlbedo) {
         gl.activeTexture(gl.TEXTURE0);
@@ -1179,7 +1282,11 @@ export function renderSprites(
       // Each instance is one quad (6 vertices = 2 triangles)
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, batches[o + 1]);
     }
+    if (inParticles) leaveParticlePassForSprites(gl, program);
   }
+  // Don't keep sets or units alive past the frame.
+  drawUnits.length = 0;
+  drawUnitSets.length = 0;
 
   // Restore depth mask state
   gl.depthMask(true);

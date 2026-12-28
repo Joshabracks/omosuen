@@ -102,6 +102,42 @@ export type {
   DecalManagerMethods,
 } from './decal-manager';
 export type {
+  ParticleManagerT as particle_manager,
+  ParticleManagerMethods,
+  ParticleManagerOptions,
+} from './particle-manager';
+export type {
+  ParticleEffect,
+  ParticleShape,
+  ParticleBlend,
+  ParticleLayer,
+  ParticlePixelSnap,
+  ParticleFog,
+  ParticleSpawnShape,
+} from './particle-manager/effect';
+export type { BurstOptions } from './particle-manager/records';
+export type {
+  StaticEmitterRecord,
+  StaticEmitterInit,
+  StaticEmitterPatch,
+} from './particle-manager/emitters';
+export type {
+  ParticleEmitterT as particle_emitter,
+  ParticleEmitterMethods,
+  ParticleEmitterOptions,
+  ParticleEmitterSpace,
+  ParticleEmitterAutoDispose,
+  ParticleFinishedBody,
+} from './particle-emitter';
+export { PARTICLE_FINISHED_MESSAGE } from './particle-emitter/data';
+export {
+  registerParticleEffect,
+  unregisterParticleEffect,
+} from './particle-manager/effect';
+export { particleDebugStats } from './camera/render/particle-store';
+export { particlePresets } from './particle-manager/presets';
+export type { ParticlePresetName } from './particle-manager/presets';
+export type {
   DecalRecord,
   DecalInit,
   DecalPatch,
@@ -203,6 +239,8 @@ export { LightSerializer } from './light/data';
 export { VisionSourceSerializer } from './vision-source/data';
 export { VisibilityVolumeSerializer } from './visibility-volume/data';
 export { DecalManagerSerializer } from './decal-manager/data';
+export { ParticleManagerSerializer } from './particle-manager/data';
+export { ParticleEmitterSerializer } from './particle-emitter/data';
 export { FogOfWarSerializer } from './fog-of-war/data';
 export { AudioTrackSerializer } from './audio-track/data';
 export { AudioEffectSerializer } from './audio-effect/data';

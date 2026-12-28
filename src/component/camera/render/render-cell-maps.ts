@@ -734,6 +734,10 @@ export function renderCellMaps(
   heightScale: number,
   cosYaw: number,
   sinYaw: number,
+  // Something outside this pass reads the solidity texture this frame (a
+  // `killOnSolid` particle effect), so keep it current even when neither fog
+  // nor a depth cue needs it.
+  forceSolidity = false,
 ): void {
   const program = camera.glResources.unifiedProgram;
   if (!program) {
@@ -1315,6 +1319,7 @@ export function renderCellMaps(
     const fogActive = hasVisionSources && !cellMap.revealExempt;
     const cues = camera.depthCues;
     const needSolidity =
+      forceSolidity ||
       hasVisionSources ||
       (!!cues && (cues.ao.weight > 0 || cues.shadow.weight > 0));
 

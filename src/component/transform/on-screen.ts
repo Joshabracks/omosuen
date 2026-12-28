@@ -80,9 +80,39 @@ function resolveActiveCameras(root: NexusT): void {
       camParams.push(newProjectionParamsSlot());
     }
     if (resolveProjection(cameras[i], camParams[activeCameraCount])) {
+      if (activeCameraCount === 0) {
+        // resolveProjection succeeded, so the camera has a parent nexus with
+        // a transform beside it.
+        const transform = Nexus.getComponentByType(
+          cameras[i].parent as unknown as NexusT,
+          'transform',
+          false,
+        ) as TransformT | null;
+        if (transform) {
+          const p = transform.worldPosition;
+          firstCameraPosition.x = p.x;
+          firstCameraPosition.y = p.y;
+          firstCameraPosition.z = p.z;
+        }
+      }
       activeCameraCount++;
     }
   }
+}
+
+const firstCameraPosition = { x: 0, y: 0, z: 0 };
+
+/**
+ * World position of the scene's first usable camera as of the last
+ * `updateOnScreenFlags`, or null while no camera has resolved. Read-only:
+ * the object is reused.
+ */
+export function primaryCameraPosition(): {
+  x: number;
+  y: number;
+  z: number;
+} | null {
+  return activeCameraCount > 0 ? firstCameraPosition : null;
 }
 
 function testOnScreen(t: TransformT): void {
@@ -107,6 +137,37 @@ function testOnScreen(t: TransformT): void {
     }
   }
   t.onScreen = false;
+}
+
+/**
+ * Whether a world position is visible to at least one camera, judged against
+ * the cameras as they were resolved by the last `updateOnScreenFlags` -- so
+ * from a component's `update` this is the previous frame's view, which the
+ * edge padding more than covers. `reach` (world units) widens the test for
+ * something that extends that far from the point, such as a particle
+ * emitter's stream. Fails open (true) while no camera has resolved.
+ */
+export function isWorldPointOnScreen(
+  x: number,
+  y: number,
+  z: number,
+  reach = 0,
+): boolean {
+  if (activeCameraCount === 0) return true;
+  for (let i = 0; i < activeCameraCount; i++) {
+    const params = camParams[i];
+    worldToScreen(params, x, y, z, screenPoint);
+    const pad = EDGE_PAD_PX + reach * params.projScale;
+    if (
+      screenPoint.x >= -pad &&
+      screenPoint.x <= params.viewportWidth + pad &&
+      screenPoint.y >= -pad &&
+      screenPoint.y <= params.viewportHeight + pad
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function walkOnScreen(n: NexusT): void {

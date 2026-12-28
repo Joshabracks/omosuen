@@ -156,6 +156,8 @@ export type COMPONENT_TYPE =
   | 'vision-source'
   | 'visibility-volume'
   | 'decal-manager'
+  | 'particle-manager'
+  | 'particle-emitter'
   | 'audio-track'
   | 'audio-effect'
   | 'audio-player';

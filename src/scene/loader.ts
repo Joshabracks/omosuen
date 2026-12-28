@@ -13,6 +13,8 @@ import { LightSerializer } from '../component/light/data';
 import { VisionSourceSerializer } from '../component/vision-source/data';
 import { VisibilityVolumeSerializer } from '../component/visibility-volume/data';
 import { DecalManagerSerializer } from '../component/decal-manager/data';
+import { ParticleManagerSerializer } from '../component/particle-manager/data';
+import { ParticleEmitterSerializer } from '../component/particle-emitter/data';
 import { FogOfWarSerializer } from '../component/fog-of-war/data';
 import { TimerSerializer } from '../component/timer/data';
 import { SpeedDialSerializer } from '../component/speed-dial/data';
@@ -61,6 +63,8 @@ const SERIALIZERS: Partial<Record<COMPONENT_TYPE, ComponentSerializer>> = {
   'vision-source': VisionSourceSerializer,
   'visibility-volume': VisibilityVolumeSerializer,
   'decal-manager': DecalManagerSerializer,
+  'particle-manager': ParticleManagerSerializer,
+  'particle-emitter': ParticleEmitterSerializer,
   'fog-of-war': FogOfWarSerializer,
   timer: TimerSerializer,
   'speed-dial': SpeedDialSerializer,

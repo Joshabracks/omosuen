@@ -10,10 +10,13 @@ import postEffectVertexShader from '../shader/post-effect.vert';
 import postPresentFragmentShader from '../shader/post-present.frag';
 import unifiedVertexShader from '../shader/unified.vert';
 import unifiedFragmentShader from '../shader/unified.frag';
+import { composeShader } from '../shader/compose-shader';
+import { shaderChunks } from '../shader/chunks';
 import { cacheLightUniformLocations } from '../render/light-uniforms';
 import { allocateCameraTargets } from '../render/framebuffers';
 import { cacheVisibilityUniformLocations } from '../render/visibility-uniforms';
 import { initSpriteInstanceResources } from '../render/sprite-instances';
+import { initParticleResources } from '../render/render-particles';
 import { cacheFogUniformLocations } from '../render/fog-uniforms';
 import { cacheDecalUniformLocations } from '../render/decal-uniforms';
 import { initRenderWasm } from '../render/wasm';
@@ -67,7 +70,7 @@ export async function init(component: ComponentData): Promise<void> {
   // render/visibility-uniforms.ts), so the shader has nothing to size.
   const unifiedProgram = createShaderProgram(
     gl,
-    unifiedVertexShader,
+    composeShader(unifiedVertexShader, shaderChunks),
     unifiedFragmentShader,
   );
   if (!unifiedProgram) {
@@ -136,6 +139,10 @@ export async function init(component: ComponentData): Promise<void> {
   gl.bindBuffer(gl.ARRAY_BUFFER, quadVertexBuffer);
   gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
   camera.glResources.quadVertexBuffer = quadVertexBuffer;
+
+  // Particles: their own program and vertex array, sharing the quad above.
+  // A failure here only disables particles.
+  initParticleResources(gl, camera);
 
   // UV coordinates (0,0 to 1,1)
   // Note: V coordinates are flipped (0 at bottom, 1 at top) to match ImageData Y-axis orientation

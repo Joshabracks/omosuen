@@ -10,25 +10,10 @@ in vec3 a_trueFaceDir;   // Exact, always-axis-aligned face direction (cells onl
     // Render mode selector
 uniform lowp int u_renderMode;  // 0 = cells, 1 = sprites
 
-    // Shared uniforms
-uniform vec2 u_viewportSize;
-uniform vec2 u_cameraPosition;
-uniform float u_zoom;
-uniform mediump float u_axonometricAngle;
-uniform mediump float u_orbitYaw;
-uniform vec3 u_cellSize;   // Used by both for grid calculations
-    // Size of the currently-resident cell-map window, and the window's
-    // world-space origin offset (window origin * chunkSize * cellSize).
-    // Used by the shared depth-bias block below for BOTH render modes: cells
-    // set these from the cell-map's actual window each frame (render-cell-maps.ts),
-    // while sprites set u_windowSize from the scene's max map bounds (falling
-    // back to a default when there are no cell-maps) and u_worldOffset to
-    // (0,0,0), since sprites have no shiftable window of their own
-    // (render-sprites.ts). Leaving either unset zero-initializes it, which
-    // sends maxRawDepth to 0 and every vertex's clip-space depth to
-    // +/-Infinity -- silently clipping all geometry in that render mode.
-uniform vec3 u_windowSize;
-uniform vec3 u_worldOffset;
+    // Shared projection uniforms (u_viewportSize, u_cameraPosition, u_zoom,
+    // u_axonometricAngle, u_orbitYaw, u_cellSize, u_windowSize, u_worldOffset)
+    // and the projection + depth functions -- see chunks/projection.glsl.
+#include "projection"
 
     // Sprite-specific inputs (Mode 1). Sprites are drawn INSTANCED: everything
     // that used to be a per-sprite uniform lives in one record per sprite in
@@ -77,43 +62,13 @@ flat out highp vec4 v_spriteFog;        // x = opacity, y = visibility, z = fog 
 flat out highp uvec4 v_spriteData;
 
 void main() {
-    const float ISO_H = 0.8660254; // cos(30deg) — constant horizontal spread
-    float clampedAngle = clamp(u_axonometricAngle, 0.0, 90.0);
-    float sinA = sin(radians(clampedAngle));
-    float heightScale = cos(radians(clampedAngle)) * 1.1547005; // cos(a)/cos(30deg)
-    float cosYaw = cos(radians(u_orbitYaw));
-    float sinYaw = sin(radians(u_orbitYaw));
-
-    // Depth-buffer normalization must stay valid for ANY yaw, and now for any
-    // window world-position (not just an origin-anchored map). Two distinct
-    // quantities, kept separate on purpose:
-    //  - windowHalfX/Z: the window's HALF-EXTENT (a magnitude, no offset) --
-    //    bounds how far (rx-rotCenterX)/(rz-rotCenterZ) can range, which
-    //    depends only on window SIZE, not where it sits in the world.
-    //  - windowCenterX/Z: the window's ABSOLUTE world-space center
-    //    (u_worldOffset + half-extent) -- what rx/rz (already absolute,
-    //    post-u_worldOffset) need to be re-centered against so they land
-    //    back in a small bounded range before the yaw-safety argument below
-    //    applies. Conflating these two (reusing the half-extent as if it
-    //    were the absolute center) only happened to work historically
-    //    because the map's origin was always (0,0,0).
-    //
-    // Once re-centered, rx/rz can go negative under rotation (e.g. yaw=90:
-    // rz = -x), which without centering would push rawDepth below 0 — past
-    // the far clip plane, silently culling a wedge of the window. Centering
-    // on the window's own center and biasing by 2x the (yaw-invariant)
-    // half-diagonal keeps rawDepth provably within [0, maxRawDepth] for any
-    // yaw AND any window position; at offset=0, yaw=0 this is bit-for-bit
-    // the original formula, so today's occlusion ordering is unchanged.
-    float windowHalfX = u_windowSize.x * u_cellSize.x * 0.5;
-    float windowHalfZ = u_windowSize.z * u_cellSize.z * 0.5;
-    float windowCenterX = u_worldOffset.x + windowHalfX;
-    float windowCenterZ = u_worldOffset.z + windowHalfZ;
-    float rotCenterX = windowCenterX * cosYaw + windowCenterZ * sinYaw;
-    float rotCenterZ = -windowCenterX * sinYaw + windowCenterZ * cosYaw;
-    float halfDiag = length(vec2(windowHalfX, windowHalfZ));
-    float depthBias = 2.0 * halfDiag;
-    float maxRawDepth = 4.0 * halfDiag + heightScale * u_windowSize.y * u_cellSize.y;
+    // Projection constants and the depth normalization, shared with every
+    // other world-space vertex shader (chunks/projection.glsl).
+    AxoFrame axo = axoFrame();
+    float sinA = axo.sinA;
+    float heightScale = axo.heightScale;
+    float cosYaw = axo.cosYaw;
+    float sinYaw = axo.sinYaw;
 
     if(u_renderMode == 0) {
         // ============================================================
@@ -129,14 +84,10 @@ void main() {
 
         // Rotate world X/Z around +Y by orbit yaw before the diamond projection
         // (yaw 0 = identity, bit-for-bit original behavior).
-        float rx = worldPos.x * cosYaw + worldPos.z * sinYaw;
-        float rz = -worldPos.x * sinYaw + worldPos.z * cosYaw;
+        vec2 rotated = axoRotate(axo, worldPos);
 
         // Apply axonometric projection
-        vec2 isoX = rx * vec2(ISO_H, sinA);
-        vec2 isoY = worldPos.y * vec2(0.0, -heightScale);
-        vec2 isoZ = rz * vec2(-ISO_H, sinA);
-        vec2 isoProjected = isoX + isoY + isoZ;
+        vec2 isoProjected = axoProject(axo, rotated, worldPos.y);
 
         // Convert to view space and apply zoom
         vec2 isoPos = (isoProjected - u_cameraPosition) * u_zoom;
@@ -147,10 +98,9 @@ void main() {
         vec2 clipSpace = (isoPos / u_viewportSize) * 2.0;
 
         // Depth = projection onto axonometric view direction (centered + biased
-        // to stay within [0, maxRawDepth] for any yaw — see comment above).
+        // to stay within [0, maxRawDepth] for any yaw — see axoFrame).
         // Higher sum = closer to camera = lower depth buffer value.
-        float rawDepth = (rx - rotCenterX) + heightScale * worldPos.y + (rz - rotCenterZ) + depthBias;
-        float clipDepth = 1.0 - rawDepth / maxRawDepth;
+        float clipDepth = axoClipDepth(axo, rotated, heightScale * worldPos.y, 0.0);
 
         gl_Position = vec4(clipSpace * vec2(1, -1), clipDepth, 1.0);
 
@@ -206,14 +156,10 @@ void main() {
         // Rotate the sprite's world X/Z around +Y by orbit yaw before projecting
         // (same rotation as cell mode; only the anchor moves — the billboard
         // quad itself stays screen-space via spriteRotation below).
-        float rx = spritePosition.x * cosYaw + spritePosition.z * sinYaw;
-        float rz = -spritePosition.x * sinYaw + spritePosition.z * cosYaw;
+        vec2 anchorRotated = axoRotate(axo, spritePosition);
 
         // Apply axonometric projection to sprite's 3D world position
-        vec2 isoX = rx * vec2(ISO_H, sinA);
-        vec2 isoY = spritePosition.y * vec2(0.0, -heightScale);
-        vec2 isoZ = rz * vec2(-ISO_H, sinA);
-        vec2 isoProjected = isoX + isoY + isoZ;
+        vec2 isoProjected = axoProject(axo, anchorRotated, spritePosition.y);
 
         // Anchor (spriteAnchor) is normalized [0,1] from the sprite's TOP-LEFT. The quad
         // is centered (-0.5..0.5), so re-base it around the anchor: the anchor pixel
@@ -314,8 +260,7 @@ void main() {
 
         // Same depth formula as cells (centered + biased for yaw safety), with
         // +1.0 so the sprite renders just in front of the cell surface at its position.
-        float rawDepth = (rx - rotCenterX) + depthYTerm + (rz - rotCenterZ) + depthBias + 1.0;
-        float clipDepth = 1.0 - rawDepth / maxRawDepth;
+        float clipDepth = axoClipDepth(axo, anchorRotated, depthYTerm, 1.0);
 
         gl_Position = vec4(clipSpace * vec2(1, -1), clipDepth, 1.0);
         v_uv = a_uv;

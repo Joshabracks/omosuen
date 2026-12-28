@@ -161,6 +161,8 @@ Create any of these with `Omosuen.newComponent('<type>', options)`. Quick index:
 | `input-controller` | Keyboard / mouse / pointer / touch / gamepad → actions |
 | `texture-map` | Multi-frame texture definition (framemap or grid) |
 | `atlas-manager` | Packs texture-maps into GPU atlases (one per scene) |
+| `particle-manager` | Owns every particle in the scene: bursts, static emitters, effects (one per scene) |
+| `particle-emitter` | A continuous particle stream that follows an entity |
 | `audio-track` | Audio file reference |
 | `audio-effect` | Pitch / speed / reverb / EQ / pan / spatial settings (data) |
 | `audio-player` | Web Audio playback manager (one per scene) |
@@ -604,6 +606,101 @@ strip instead of one per frame.
   `rekeyTextureMap` leaves the old key's bookkeeping dangling and camera texture-map caches
   stale. Follow with a recompile (`am.compiled = false; await am.processTextureMaps();`) —
   camera caches self-heal automatically at the tail of that recompile.
+
+**`particle-manager`** — Owns every particle in the scene. *Unique: one per scene.*
+- `maxParticles?: number` (default `65536`) — total particle records; fixed at creation
+- `worldShare?: number` (default `0.5`) — fraction of the pool reserved for `layer: 'world'` effects
+- `seed?: number` — seed for spawn randomness
+- `effects?: Record<string, ParticleEffect>` — this manager's own effects (saved with it)
+- `emitters?: StaticEmitterInit[]` — static emitters to start with (saved with it)
+
+**Particles.** A particle is not a component. It is one record, written when it spawns and
+never touched again: the vertex shader works out where it is, how big and what colour from its
+age. A frame in which nothing spawns uploads nothing, whatever the particle count, and nothing
+on the CPU ever loops over particles. The price is that a particle cannot react to anything
+after it spawns — no bouncing, no trails, no steering.
+
+What a particle looks like and how it moves is an **effect**: plain JSON-safe data under a key.
+Durations are **milliseconds**; rates, speeds and forces are per **second**; angles are
+**degrees**; sizes and distances are world units.
+
+```js
+Omosuen.registerParticleEffect('hit-sparks', {
+  look: { shape: 'square' },            // 'square' | 'disc' | 'soft-disc' (default)
+  blend: 'additive',                    // or 'alpha' (default)
+  lifetime: [350, 800],                 // ms; a number, or [min, max] per particle
+  velocity: { direction: [0, 1, 0], spread: 65, speed: [60, 150] },
+  forces: { gravity: [0, -320, 0], drag: 0.6 },
+  size: [[0, 3], [1, 1]],               // a number, or a curve over the particle's life
+  color: [[0, '#ffffff'], [0.3, '#ffd24a'], [1, '#ff5a1e']],
+  opacity: [[0, 1], [0.8, 1], [1, 0]],
+});
+
+const particles = await Omosuen.newComponent('particle-manager', { name: 'Particles' }, scene);
+
+// One-shot: fire and forget. Nothing to keep, nothing to clean up.
+particles.burst('hit-sparks', { position: { x, y, z }, count: 24 });
+
+// A fixed stream with no entity behind it (a torch on a wall). Saved with the manager.
+const id = particles.addEmitter({ effect: 'torch', position: { x, y, z } });
+particles.setEmitter(id, { enabled: false });
+particles.removeEmitter(id);
+```
+
+Effect fields, all optional:
+
+| Field | Meaning |
+| --- | --- |
+| `look` | `shape`, or `texture` (a `textureMapKey`) with `frames` (an index, or up to 16 as a flipbook) and `fps` (`0` = play once over the particle's life) |
+| `blend` | `'alpha'` (default) or `'additive'` |
+| `layer` | `'overlay'` (default): drawn over every sprite. `'world'`: sorted among sprites, one depth key per emitter or burst |
+| `lifetime`, `rate`, `maxParticles` | ms; particles per second from a continuous emitter; cap per emitter |
+| `spawn` | `shape`: `point`, `sphere`, `disc` (`radius`), `box` (`size`), `line` (`to`), or `camera-volume` (`size`) |
+| `velocity` | `direction`, `spread` (cone half-angle), `speed`, `radial` (away from the centre) |
+| `forces` | `gravity`, `wind` + `drag`, `turbulence` + `turbulenceFrequency` |
+| `size`, `sizeVariation`, `color`, `opacity`, `rotation`, `spin` | constants, ranges, or curves over life |
+| `colorSteps` | quantise the colour gradient to N flat bands |
+| `pixelSnap` | `'full'` (default): drawn in whole terrain pixels. `'position'`: position and size snap. `'none'`: crisp like a sprite |
+| `fog` | `'emitter'` (default): hidden with its emitter's place. `'particle'`: each particle tested by distance, no line of sight. `'ignore'` |
+| `lit` | shaded by scene lights (ambient, directional, and the four point/spot lights nearest its emitter). Default `false`: self-lit |
+| `softness` | fade out within this many world units of the terrain behind |
+| `killOnSolid` | hidden while inside a solid cell |
+
+`Omosuen.particlePresets` has `fire`, `smoke`, `sparks`, `dust`, `rain` and `snow` as starting
+points — spread one into your own definition:
+`registerParticleEffect('campfire', { ...Omosuen.particlePresets.fire, rate: 60 })`. `rain` and
+`snow` use `spawn.shape: 'camera-volume'`, a box that follows the camera on X and Z at the
+emitter's own height, so one emitter covers the view wherever it goes.
+
+Manager methods: `burst(key, { position, count?, direction?, sizeScale? })`,
+`setEffect(key, definition | null)`, `hasEffect(key)`, `effectKeys()`, `addEmitter(init)`,
+`setEmitter(id, patch)`, `removeEmitter(id)`, `getEmitter(id)`, `emitterIds()`. A manager's own
+effects take precedence over `registerParticleEffect` and are saved with it; registered effects
+must be registered again before a saved scene that uses them loads. Live particles are never
+saved.
+
+Limits worth knowing: particles are never remembered by fog-of-war; world-layer particles sort
+as a group, not one by one; all textured effects drawn together must share one atlas page;
+particles write colour only, so post-effect masks do not see them.
+
+**`particle-emitter`** — A continuous particle stream that follows an entity. Sits in a nexus
+beside a `transform`, like a light. Needs a `particle-manager` in the scene.
+- `effect: string` (**required**) — effect key
+- `emitting?: boolean` (default `true`) — also `start()` / `stop()`; stopping lets live particles finish
+- `space?: 'world' | 'local'` (default `'world'`) — `'world'` leaves particles where they spawned
+  (smoke behind a moving torch); `'local'` carries them with the emitter (an aura)
+- `rate?: number` — particles per second; overrides the effect's
+- `duration?: number` (default `0` = until stopped) — ms of emitting, after which the run ends
+- `direction?: {x, y, z}`, `sizeScale?: number` — per-emitter overrides
+- `autoDispose?: 'none' | 'emitter' | 'nexus'` (default `'none'`) — what to dispose when a run
+  with a `duration` has finished and its last particle has died. `'nexus'` suits a one-shot
+  effect entity
+- `cullOffscreen?: boolean` (default `true`) — skip spawning while nothing it emits could be seen
+- `burst(count)` — a one-off group at the emitter's position
+- When a run finishes the emitter broadcasts `Omosuen.PARTICLE_FINISHED_MESSAGE` with body
+  `{ emitter, effect }` through the nearest messenger.
+- An emitter runs on its own nexus's time: pause the nexus and its particles freeze; put it
+  under a `speed-dial` and they slow with everything else there.
 
 ### Animation, timing & input
 

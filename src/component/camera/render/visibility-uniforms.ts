@@ -50,8 +50,8 @@ import type { ShapeProjection } from './vision-selection';
  */
 
 /** Texture units the two data textures live on (clear of every other user). */
-const UNIT_SHAPES = 12;
-const UNIT_BINS = 13;
+export const UNIT_SHAPES = 12;
+export const UNIT_BINS = 13;
 
 /** One shape competing for a render slot -- what a `fog-selection` sees. */
 export interface VisibilityCandidate {
@@ -591,6 +591,25 @@ export function bindVisibilityUniforms(
   gl.uniform2f(state.gridOriginLoc, grid.originX, grid.originZ);
   gl.uniform1f(state.binSizeLoc, grid.binSize);
   gl.uniform2i(state.binDimsLoc, grid.binsX, grid.binsZ);
+}
+
+/**
+ * Binds this camera's shape and bin textures on their units, for a program
+ * other than the unified one (the particle program) that reads them through
+ * its own samplers. Its grid uniforms come from `getVisibilityFrame().grid`.
+ * Returns false when the camera was never initialised.
+ */
+export function bindVisibilityTextures(
+  gl: WebGL2RenderingContext,
+  cameraId: number,
+): boolean {
+  const state = cameraGL.get(cameraId);
+  if (!state) return false;
+  gl.activeTexture(gl.TEXTURE0 + UNIT_SHAPES);
+  gl.bindTexture(gl.TEXTURE_2D, state.shapeTex);
+  gl.activeTexture(gl.TEXTURE0 + UNIT_BINS);
+  gl.bindTexture(gl.TEXTURE_2D, state.binTex);
+  return true;
 }
 
 /**

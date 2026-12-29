@@ -342,6 +342,27 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   statement of the per-animation defaults; a new `Animation` field goes there, and in
   `freezeAnimation` if it is an object. To cue a shared set use `animationMap.setCues`, which
   swaps in a new frozen animation; `controller.setCues` detaches the controller from the map.
+- **Every sound plays on an audio bus, and the graph is built in two leaf modules.**
+  `audio-player/voice-chain.ts` is the one statement of the per-voice chain (head → EQ → gain →
+  stereo or HRTF panner → bus, plus a reverb send); `playInternal`, `playStretched` and
+  `openInput` differ only in the head node they hand it. `audio-player/bus.ts` owns buses and
+  insert stages: `bus.input → [insert] → bus.output → master gain`, with `bus.wet` carrying the
+  bus's reverb sends to the one shared convolver and mirroring the bus level (so a muted bus has
+  no reverb, but an insert processes the dry signal only). `master` is a reserved name for the
+  final stage (`master gain → [insert] → master out → destination`), not a bus. Nothing may
+  connect a voice straight to `_masterGain` any more — a voice's destination is always
+  `resolveBus(...)` for `active.bus`, which is exactly what the old `TrackController.spatial`
+  rewire got wrong. `buses` is saved data on the player; live inputs (`InputController`) and
+  inserts hold **caller-owned native nodes**, are runtime-only, are never stopped or freed by
+  the engine, and die with the player's `AudioContext` on dispose. `VoiceController` is the
+  shared base of `TrackController` and `InputController`; a new per-voice live setting goes
+  there and in `voice-chain.ts`, not in either subclass. Graph changes on live audio go through
+  `fadeAround`, which applies a still-waiting change before scheduling the next (dropping it
+  loses a rewire). Both leaf modules import nothing from the registry so `test:audio-graph` can
+  run them under bare `tsx` against a fake context; the browser scene
+  `test/scenes/audio-test.js` exercises the same paths on real audio. The engine stays
+  library-agnostic: an outside audio library connects through a live input and an insert, never
+  through an engine dependency.
 - **Never pause a real entity's nexus to "freeze" it for rendering.** An earlier fog-of-war
   sprite-tracking build stopped a tracked sprite's stale ghost from drifting by setting
   `nexus.paused = true` on the tracked sprite's own nexus while it was out of sight — which
@@ -392,6 +413,7 @@ npm run lint               # eslint . --ext .ts  (must stay clean)
 npm run test:wasm          # WASM solidity golden suite
 npm run test:wasm-mesh     # WASM mesher golden suite
 npm run test:wasm-audio    # WASM audio golden suite
+npm run test:audio-graph   # voice chain, buses, inserts (fake Web Audio context)
 npm run test:decals        # decal store: binning + projection mirror
 npm run test:decal-presentation  # decal fog tracking rules
 npm run test:animation-cues  # frame-advance loop + cue rules

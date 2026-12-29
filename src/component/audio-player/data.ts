@@ -8,6 +8,12 @@ import {
   DeserializeResult,
 } from '../types';
 import type { AudioPlayerMethods } from './methods';
+import {
+  normalizeBusConfigs,
+  type AudioBus,
+  type AudioBusConfig,
+  type InsertStage,
+} from './bus';
 
 export interface ActiveSource {
   source: AudioBufferSourceNode | null;
@@ -23,6 +29,13 @@ export interface ActiveSource {
   workletNode: AudioWorkletNode | null;
   sourcePosition: number;
   isStretched: boolean;
+
+  /** Name of the audio bus this voice is on. */
+  bus: string;
+
+  // Live input (openInput): the caller connects its own source to `head`.
+  head: AudioNode | null;
+  isInput: boolean;
 }
 
 export interface AudioPlayerT
@@ -36,11 +49,27 @@ export interface AudioPlayerT
   /** Whether audio output is muted. */
   muted: boolean;
 
+  /**
+   * Named audio buses, saved with the scene. `main` always exists and need
+   * not be listed (list it only to give it a level). Kept in step by
+   * addBus / removeBus / setBusVolume / muteBus.
+   */
+  buses: AudioBusConfig[];
+
   // ── Runtime (non-serialised) ──
 
   _audioContext: AudioContext | null;
   _masterGain: GainNode | null;
   _reverbConvolver: ConvolverNode | null;
+
+  /** Live buses keyed by name. Empty before init and after dispose. */
+  _buses: Map<string, AudioBus>;
+
+  /** master gain → [insert] → master out → destination. */
+  _masterStage: InsertStage | null;
+
+  /** Unknown bus names already warned about (one warning per name). */
+  _warnedBuses: Set<string>;
 
   /** Decoded audio buffers keyed by filePath. */
   _bufferCache: Map<string, AudioBuffer>;
@@ -61,6 +90,7 @@ export interface AudioPlayerT
 export interface AudioPlayerOptions extends ComponentOptions {
   masterVolume?: number;
   muted?: boolean;
+  buses?: { name: string; volume?: number; muted?: boolean }[];
 }
 
 export function builder(options: AudioPlayerOptions): AudioPlayerT {
@@ -74,10 +104,14 @@ export function builder(options: AudioPlayerOptions): AudioPlayerT {
 
     masterVolume: options.masterVolume ?? 1.0,
     muted: options.muted ?? false,
+    buses: normalizeBusConfigs(options.buses),
 
     _audioContext: null,
     _masterGain: null,
     _reverbConvolver: null,
+    _buses: new Map<string, AudioBus>(),
+    _masterStage: null,
+    _warnedBuses: new Set<string>(),
     _bufferCache: new Map<string, AudioBuffer>(),
     _bufferLoading: new Map<string, Promise<AudioBuffer>>(),
     _activeSources: new Map<number, ActiveSource>(),
@@ -98,6 +132,7 @@ function serialize(component: ComponentData): any {
     overrideKey: ap.overrideKey,
     masterVolume: ap.masterVolume,
     muted: ap.muted,
+    buses: ap.buses.map((bus) => ({ ...bus })),
   };
 }
 
@@ -142,6 +177,7 @@ function deserialize(data: any): DeserializeResult<AudioPlayerT> {
       overrideKey: data.overrideKey,
       masterVolume: (data.masterVolume as number) ?? 1.0,
       muted: !!data.muted,
+      buses: Array.isArray(data.buses) ? data.buses : [],
     }),
     errors,
   };
@@ -155,6 +191,10 @@ export const AudioPlayerSerializer: ComponentSerializer = {
 export const PROPERTY_ALLOWLIST: string[] = [
   'masterVolume',
   'muted',
+  'buses',
+  '_buses',
+  '_masterStage',
+  '_warnedBuses',
   '_audioContext',
   '_masterGain',
   '_activeSources',

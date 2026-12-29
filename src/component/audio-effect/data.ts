@@ -50,6 +50,12 @@ export interface AudioEffectT
 
   /** Pre-buffer duration in ms for seamless pitch/speed transitions (default 0 = disabled). */
   transitionBuffer: number;
+
+  /**
+   * Name of the audio-player bus the sound plays on (default 'main'). A name
+   * with no bus behind it falls back to 'main' with a warning.
+   */
+  bus: string;
 }
 
 export interface AudioEffectOptions extends ComponentOptions {
@@ -64,6 +70,7 @@ export interface AudioEffectOptions extends ComponentOptions {
   spatialY?: number;
   spatialZ?: number;
   transitionBuffer?: number;
+  bus?: string;
 }
 
 export function builder(options: AudioEffectOptions): AudioEffectT {
@@ -86,6 +93,7 @@ export function builder(options: AudioEffectOptions): AudioEffectT {
     spatialY: options.spatialY ?? 0,
     spatialZ: options.spatialZ ?? 0,
     transitionBuffer: options.transitionBuffer ?? 150,
+    bus: options.bus ?? 'main',
   };
 
   return audioEffect as unknown as AudioEffectT;
@@ -110,6 +118,7 @@ function serialize(component: ComponentData): any {
     spatialY: ae.spatialY,
     spatialZ: ae.spatialZ,
     transitionBuffer: ae.transitionBuffer,
+    bus: ae.bus,
   };
 }
 
@@ -163,6 +172,7 @@ function deserialize(data: any): DeserializeResult<AudioEffectT> {
       spatialY: (data.spatialY as number) ?? 0,
       spatialZ: (data.spatialZ as number) ?? 0,
       transitionBuffer: (data.transitionBuffer as number) ?? 150,
+      bus: typeof data.bus === 'string' ? data.bus : 'main',
     }),
     errors,
   };
@@ -185,4 +195,5 @@ export const PROPERTY_ALLOWLIST: string[] = [
   'spatialY',
   'spatialZ',
   'transitionBuffer',
+  'bus',
 ];

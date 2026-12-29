@@ -180,7 +180,22 @@ export type {
   AudioPlayerMethods,
   ActiveSource,
 } from './audio-player';
-export { TrackController } from './audio-player';
+export {
+  TrackController,
+  InputController,
+  VoiceController,
+  MAIN_BUS,
+  MASTER_BUS,
+} from './audio-player';
+export type {
+  AudioBus,
+  AudioBusConfig,
+  AudioBusOptions,
+  AudioInsert,
+  OpenInputOptions,
+  VoiceControllerSettings,
+  VoiceSettings,
+} from './audio-player';
 
 // Export ComponentUnique enum for developers to use
 export { ComponentUnique } from './types';

@@ -26,6 +26,7 @@
     "test:dirty-reach": "tsx test/dirty-reach.test.ts",
     "test:wasm-audio": "tsx test/wasm-audio.test.ts",
     "test:wasm-audio-harness": "tsx test/wasm-audio-harness.test.ts",
+    "test:audio-graph": "tsx test/audio-graph.test.ts",
     "test:camera": "tsx test/camera-projection.test.ts",
     "test:fog": "tsx test/fog-of-war-sweep.test.ts",
     "test:deferred": "tsx test/deferred-presentation.test.ts",

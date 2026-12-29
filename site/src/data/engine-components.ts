@@ -166,7 +166,7 @@ export const ENGINE_COMPONENTS: ComponentDocEntry[] = [
     id: 'audio-player',
     title: 'audio-player',
     category: 'Audio',
-    blurb: 'Playback instance for a track or effect chain.',
+    blurb: 'Web Audio playback manager: tracks, buses, live inputs and inserts.',
   },
   {
     id: 'ui-overlay',

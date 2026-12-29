@@ -1,6 +1,11 @@
 /**
  * Audio Test Scene
- * Sound board testing all audio components: AudioPlayer, AudioTrack, AudioEffect, TrackController
+ * Sound board testing all audio components: AudioPlayer, AudioTrack, AudioEffect, TrackController,
+ * plus audio buses, a live input (InputController) and inserts.
+ *
+ * Routing: the music track plays on the `music` bus, the click on `sfx`, the
+ * live oscillator on `synth`. The pan / surround / EQ / reverb controls drive
+ * the music track AND the live input, so both go through the same chain.
  */
 
 const Omosuen = window.Omosuen;
@@ -13,6 +18,70 @@ let isSurround = false;
 let isSeeking = false;
 let clickSoundEnabled = true;
 const EQ_BANDS = 10;
+
+// Live input: an oscillator this scene owns, fed into the engine's chain
+let liveInput = null;
+let liveSource = null;
+// Inserts this scene owns, keyed by bus name ('music' / 'master')
+const echoInserts = {};
+
+// Every voice the shared pan / surround / EQ / reverb controls apply to
+function eachVoice(fn) {
+    if (halloweenController) fn(halloweenController);
+    if (liveInput && liveInput.isOpen) fn(liveInput);
+}
+
+// A wobbling sawtooth: obviously not a sample, and obviously still running
+function startLiveSource(ctx, destination) {
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.value = 196;
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 3;
+    const lfoDepth = ctx.createGain();
+    lfoDepth.gain.value = 24;
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(osc.frequency);
+    const level = ctx.createGain();
+    level.gain.value = 0.25;
+    osc.connect(level);
+    level.connect(destination);
+    osc.start();
+    lfo.start();
+    return { stop() { osc.stop(); lfo.stop(); level.disconnect(); } };
+}
+
+// A feedback delay built from native nodes: entry → (dry + delay loop) → exit
+function createEcho(ctx) {
+    const entry = ctx.createGain();
+    const exit = ctx.createGain();
+    const delay = ctx.createDelay(1.0);
+    delay.delayTime.value = 0.28;
+    const feedback = ctx.createGain();
+    feedback.gain.value = 0.45;
+    entry.connect(exit);
+    entry.connect(delay);
+    delay.connect(feedback);
+    feedback.connect(delay);
+    delay.connect(exit);
+    return { entry, exit };
+}
+
+function toggleEcho(busName, buttonId) {
+    if (!audioPlayer) return;
+    const btn = document.getElementById(buttonId);
+    if (echoInserts[busName]) {
+        audioPlayer.clearInsert(busName);
+        delete echoInserts[busName];
+        if (btn) btn.classList.remove('active');
+        return;
+    }
+    const echo = createEcho(audioPlayer.getAudioContext());
+    if (audioPlayer.setInsert(busName, echo.entry, echo.exit)) {
+        echoInserts[busName] = echo;
+        if (btn) btn.classList.add('active');
+    }
+}
 
 function formatTime(ms) {
     const totalSec = Math.floor(ms / 1000);
@@ -192,6 +261,34 @@ Omosuen.registerHtmlConstructor('audioTestUI', (overlay) => {
             </div>
 
             <div class="soundboard-section">
+                <h3 class="section-title">BUSES</h3>
+                <div class="slider-row">
+                    <span class="slider-row-label">Music</span>
+                    <input type="range" id="bus-music" class="slider-horizontal"
+                        data-bus="music" min="0" max="100" value="100">
+                    <button id="btn-mute-music" class="toggle-btn" data-bus="music">MUTE</button>
+                </div>
+                <div class="slider-row">
+                    <span class="slider-row-label">SFX</span>
+                    <input type="range" id="bus-sfx" class="slider-horizontal"
+                        data-bus="sfx" min="0" max="100" value="100">
+                    <button id="btn-mute-sfx" class="toggle-btn" data-bus="sfx">MUTE</button>
+                </div>
+                <div class="slider-row">
+                    <span class="slider-row-label">Synth</span>
+                    <input type="range" id="bus-synth" class="slider-horizontal"
+                        data-bus="synth" min="0" max="100" value="100">
+                    <button id="btn-mute-synth" class="toggle-btn" data-bus="synth">MUTE</button>
+                </div>
+                <div class="mode-row">
+                    <span class="section-title">LIVE / INSERT:</span>
+                    <button id="btn-live-input" class="toggle-btn">LIVE INPUT</button>
+                    <button id="btn-echo-music" class="toggle-btn">ECHO: MUSIC</button>
+                    <button id="btn-echo-master" class="toggle-btn">ECHO: MASTER</button>
+                </div>
+            </div>
+
+            <div class="soundboard-section">
                 <div class="slider-row">
                     <span class="slider-row-label">Pitch</span>
                     <input type="range" id="pitch-slider" class="slider-horizontal"
@@ -250,17 +347,65 @@ Omosuen.registerBinding('audioMasterVol', (event) => {
 
 // EQ bands
 Omosuen.registerBinding('audioEqBand', (event) => {
-    if (!halloweenController) return;
     const index = parseInt(event.target.dataset.bandIndex, 10);
     const val = parseInt(event.target.value, 10) / 100; // -1 to 1
-    halloweenController.setMixBand(index, val);
+    eachVoice((voice) => voice.setMixBand(index, val));
 });
+
+// Bus levels
+Omosuen.registerBinding('audioBusVolume', (event) => {
+    if (!audioPlayer) return;
+    const val = parseInt(event.target.value, 10) / 100;
+    audioPlayer.setBusVolume(event.target.dataset.bus, val);
+});
+
+Omosuen.registerBinding('audioBusMute', (event) => {
+    if (!audioPlayer) return;
+    const btn = event.target;
+    const muted = !btn.classList.contains('active');
+    if (muted) audioPlayer.muteBus(btn.dataset.bus);
+    else audioPlayer.unmuteBus(btn.dataset.bus);
+    btn.classList.toggle('active', muted);
+});
+
+// Live input: open a voice on the `synth` bus and feed an oscillator into it
+Omosuen.registerBinding('audioLiveInput', () => {
+    if (!audioPlayer) return;
+    const btn = document.getElementById('btn-live-input');
+    if (liveInput && liveInput.isOpen) {
+        liveInput.close();
+        liveSource.stop();
+        liveInput = null;
+        liveSource = null;
+        if (btn) btn.classList.remove('active');
+        return;
+    }
+    // Start from the music track's current settings so both sit in one place
+    liveInput = audioPlayer.openInput({
+        bus: 'synth',
+        effect: {
+            pan: halloweenController.pan,
+            mix: halloweenController.mix,
+            reverb: halloweenController.reverb,
+            spatial: halloweenController.spatial,
+            spatialX: halloweenController.spatialX,
+            spatialY: halloweenController.spatialY,
+            spatialZ: halloweenController.spatialZ,
+        },
+    });
+    if (!liveInput) return;
+    liveSource = startLiveSource(audioPlayer.getAudioContext(), liveInput.node);
+    if (btn) btn.classList.add('active');
+});
+
+// Inserts
+Omosuen.registerBinding('audioEchoMusic', () => toggleEcho('music', 'btn-echo-music'));
+Omosuen.registerBinding('audioEchoMaster', () => toggleEcho('master', 'btn-echo-master'));
 
 // Pan slider
 Omosuen.registerBinding('audioPan', (event) => {
-    if (!halloweenController) return;
     const val = parseInt(event.target.value, 10) / 100;
-    halloweenController.pan = val;
+    eachVoice((voice) => { voice.pan = val; });
     const display = document.getElementById('pan-value');
     if (display) display.textContent = val.toFixed(2);
 });
@@ -269,7 +414,7 @@ Omosuen.registerBinding('audioPan', (event) => {
 Omosuen.registerBinding('audioStereoMode', () => {
     playClick();
     isSurround = false;
-    if (halloweenController) halloweenController.spatial = false;
+    eachVoice((voice) => { voice.spatial = false; });
 
     document.getElementById('stereo-panel').style.display = '';
     document.getElementById('surround-panel').style.display = 'none';
@@ -280,7 +425,7 @@ Omosuen.registerBinding('audioStereoMode', () => {
 Omosuen.registerBinding('audioSurroundMode', () => {
     playClick();
     isSurround = true;
-    if (halloweenController) halloweenController.spatial = true;
+    eachVoice((voice) => { voice.spatial = true; });
 
     document.getElementById('stereo-panel').style.display = 'none';
     document.getElementById('surround-panel').style.display = '';
@@ -315,9 +460,8 @@ Omosuen.registerBinding('audioSpeed', (event) => {
 
 // Reverb slider
 Omosuen.registerBinding('audioReverb', (event) => {
-    if (!halloweenController) return;
     const val = parseInt(event.target.value, 10) / 100;
-    halloweenController.reverb = val;
+    eachVoice((voice) => { voice.reverb = val; });
     const display = document.getElementById('reverb-value');
     if (display) display.textContent = val.toFixed(2);
 });
@@ -380,9 +524,7 @@ function setupHexagonDrag() {
         dot.setAttribute('cy', clamped.y);
 
         const spatial = hexToSpatial(clamped.x, clamped.y);
-        if (halloweenController) {
-            halloweenController.setSpatialPosition(spatial.x, 0, spatial.z);
-        }
+        eachVoice((voice) => voice.setSpatialPosition(spatial.x, 0, spatial.z));
 
         const xDisplay = document.getElementById('spatial-x');
         const zDisplay = document.getElementById('spatial-z');
@@ -421,7 +563,8 @@ export async function createScene() {
     const player = await Omosuen.newComponent('audio-player', {
         name: 'Test Audio Player',
         masterVolume: 1.0,
-        muted: false
+        muted: false,
+        buses: [{ name: 'music' }, { name: 'sfx' }, { name: 'synth' }]
     });
     scene.addComponent(player);
 
@@ -451,7 +594,8 @@ export async function createScene() {
         spatialX: 0,
         spatialY: 0,
         spatialZ: 0,
-        transitionBuffer: 150
+        transitionBuffer: 150,
+        bus: 'music'
     });
     scene.addComponent(halloweenEffect);
 
@@ -472,7 +616,15 @@ export async function createScene() {
         { selector: '#pitch-slider', onActions: ['input'], methodKey: 'audioPitch' },
         { selector: '#speed-slider', onActions: ['input'], methodKey: 'audioSpeed' },
         { selector: '#reverb-slider', onActions: ['input'], methodKey: 'audioReverb' },
+        { selector: '#btn-live-input', onActions: ['click'], methodKey: 'audioLiveInput' },
+        { selector: '#btn-echo-music', onActions: ['click'], methodKey: 'audioEchoMusic' },
+        { selector: '#btn-echo-master', onActions: ['click'], methodKey: 'audioEchoMaster' },
     ];
+
+    for (const bus of ['music', 'sfx', 'synth']) {
+        bindings.push({ selector: `#bus-${bus}`, onActions: ['input'], methodKey: 'audioBusVolume' });
+        bindings.push({ selector: `#btn-mute-${bus}`, onActions: ['click'], methodKey: 'audioBusMute' });
+    }
 
     // EQ band bindings
     for (let i = 0; i < EQ_BANDS; i++) {
@@ -522,8 +674,13 @@ function onReady(player, clickTrack, halloweenTrack, halloweenEffect) {
 
     audioPlayer = player;
 
-    // Create TrackControllers
-    clickController = new Omosuen.TrackController(player, clickTrack, null, false);
+    // The scene's own nodes died with the last player's AudioContext
+    liveInput = null;
+    liveSource = null;
+    for (const key of Object.keys(echoInserts)) delete echoInserts[key];
+
+    // Create TrackControllers (the click plays on the `sfx` bus)
+    clickController = new Omosuen.TrackController(player, clickTrack, { bus: 'sfx' }, false);
     halloweenController = new Omosuen.TrackController(
         player, halloweenTrack, halloweenEffect, true
     );

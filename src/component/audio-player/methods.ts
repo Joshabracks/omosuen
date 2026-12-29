@@ -5,6 +5,31 @@ import type { AudioPlayerT, ActiveSource } from './data';
 import type { AudioTrackT } from '../audio-track/data';
 import type { AudioEffectT } from '../audio-effect/data';
 import type { TrackController } from './track-controller';
+import { InputController } from './input-controller';
+import type { VoiceControllerSettings } from './voice-controller';
+import {
+  MAIN_BUS,
+  MASTER_BUS,
+  createBus,
+  createMasterStage,
+  disposeBus,
+  disposeStage,
+  insertProblem,
+  isValidBusName,
+  resolveBus,
+  setBusLevel,
+  spliceInsert,
+  type AudioBus,
+  type AudioBusConfig,
+  type AudioBusOptions,
+  type InsertStage,
+} from './bus';
+import {
+  buildVoiceChain,
+  disconnectVoice,
+  moveVoice,
+  type VoiceSettings,
+} from './voice-chain';
 
 // Fully-processed AudioWorklet shell source (worklet shell + inlined audio wasm
 // base64), injected by webpack DefinePlugin from audioWorklet.script.js.
@@ -30,11 +55,68 @@ export interface AudioPlayerMethods extends ComponentMethods {
   mute: (ap: AudioPlayerT) => void;
   unmute: (ap: AudioPlayerT) => void;
 
+  /** The player's AudioContext, or null before init / after dispose. */
+  getAudioContext: (ap: AudioPlayerT) => AudioContext | null;
+
+  // ── Buses ──
+
+  /** Declares a bus. False (with a warning) if the name is taken or unusable. */
+  addBus: (
+    ap: AudioPlayerT,
+    name: string,
+    options?: AudioBusOptions,
+  ) => boolean;
+  /** Removes a bus; its live voices move to `main`. */
+  removeBus: (ap: AudioPlayerT, name: string) => boolean;
+  getBusNames: (ap: AudioPlayerT) => string[];
+  /** A bus's volume, or -1 if there is no such bus. */
+  getBusVolume: (ap: AudioPlayerT, name: string) => number;
+  setBusVolume: (ap: AudioPlayerT, name: string, volume: number) => boolean;
+  muteBus: (ap: AudioPlayerT, name: string) => boolean;
+  unmuteBus: (ap: AudioPlayerT, name: string) => boolean;
+  /**
+   * A bus's raw input node, for audio that should skip the per-voice chain
+   * (no EQ, pan, spatial or reverb send -- just the bus).
+   */
+  getBusInput: (ap: AudioPlayerT, name: string) => AudioNode | null;
+
+  // ── Live inputs ──
+
+  /**
+   * Opens a live input: a voice with the full per-voice chain whose sound is
+   * whatever the caller connects to the returned controller's `node`.
+   */
+  openInput: (
+    ap: AudioPlayerT,
+    options?: OpenInputOptions,
+  ) => InputController | null;
+
+  // ── Inserts ──
+
+  /**
+   * Splices caller-owned nodes into a bus, or into the final stage for
+   * `'master'`. Replaces any insert already there. `exit` defaults to `entry`.
+   */
+  setInsert: (
+    ap: AudioPlayerT,
+    name: string,
+    entry: AudioNode,
+    exit?: AudioNode,
+  ) => boolean;
+  clearInsert: (ap: AudioPlayerT, name: string) => boolean;
+
   _playController: (ap: AudioPlayerT, controller: TrackController) => number;
   _getActiveSource: (
     ap: AudioPlayerT,
     sourceId: number,
   ) => ActiveSource | undefined;
+}
+
+export interface OpenInputOptions {
+  /** Bus to play on. Overrides `effect.bus`. */
+  bus?: string;
+  /** Starting settings: an audio-effect component or a plain object. */
+  effect?: VoiceControllerSettings | null;
 }
 
 // ── Helpers ──
@@ -61,8 +143,12 @@ async function init(component: ComponentData): Promise<void> {
 
   const audioContext = new window.AudioContext();
   const masterGain = audioContext.createGain();
-  masterGain.connect(audioContext.destination);
   masterGain.gain.value = ap.muted ? 0 : ap.masterVolume;
+
+  // master gain → [insert] → master out → destination
+  const masterOut = audioContext.createGain();
+  masterOut.connect(audioContext.destination);
+  ap._masterStage = createMasterStage(masterGain, masterOut);
 
   ap._audioContext = audioContext;
   ap._masterGain = masterGain;
@@ -85,6 +171,26 @@ async function init(component: ComponentData): Promise<void> {
   reverbConvolver.buffer = irBuffer;
   reverbConvolver.connect(masterGain);
   ap._reverbConvolver = reverbConvolver;
+
+  // Buses: `main` always, then every declared one.
+  ap._buses.clear();
+  ap._warnedBuses.clear();
+  const mainConfig = ap.buses.find((bus) => bus.name === MAIN_BUS) ?? {
+    name: MAIN_BUS,
+    volume: 1,
+    muted: false,
+  };
+  ap._buses.set(
+    MAIN_BUS,
+    createBus(audioContext, mainConfig, masterGain, reverbConvolver),
+  );
+  for (const config of ap.buses) {
+    if (ap._buses.has(config.name)) continue;
+    ap._buses.set(
+      config.name,
+      createBus(audioContext, config, masterGain, reverbConvolver),
+    );
+  }
 
   // Register AudioWorklet for stretched playback (WSOLA pitch/speed separation)
   const workletSource = __AUDIO_WORKLET_SCRIPT__;
@@ -122,6 +228,17 @@ function dispose(component: ComponentData): void {
     stopActive(active);
   }
   ap._activeSources.clear();
+
+  // Take the buses and the master stage down. Inserts are the caller's nodes:
+  // they are disconnected from the engine's graph and otherwise left alone.
+  for (const [, bus] of ap._buses) {
+    disposeBus(bus);
+  }
+  ap._buses.clear();
+  if (ap._masterStage) {
+    disposeStage(ap._masterStage);
+    ap._masterStage = null;
+  }
 
   // Clear caches
   ap._bufferCache.clear();
@@ -190,33 +307,16 @@ async function loadAudioBuffer(
 
 // ── Playback ──
 
-interface PlayEffectData {
+interface PlayEffectData extends VoiceSettings {
   pitchShift: number;
   speedShift: number;
-  volume: number;
-  pan: number;
-  mix: number[];
-  spatial: boolean;
-  spatialX: number;
-  spatialY: number;
-  spatialZ: number;
-  reverb: number;
   transitionBuffer: number;
   offset: number;
+  bus: string;
 }
 
-/**
- * Compute log-spaced EQ band center frequencies from 20 Hz to 20 kHz.
- */
-function computeBandFrequencies(bandCount: number): number[] {
-  const logMin = Math.log10(20);
-  const logMax = Math.log10(20000);
-  const freqs: number[] = [];
-  for (let i = 0; i < bandCount; i++) {
-    const logFreq = logMin + ((i + 0.5) / bandCount) * (logMax - logMin);
-    freqs.push(Math.pow(10, logFreq));
-  }
-  return freqs;
+function busFor(ap: AudioPlayerT, name: string | undefined): AudioBus | null {
+  return resolveBus(ap._buses, name, ap._warnedBuses);
 }
 
 function playInternal(
@@ -239,14 +339,17 @@ function playInternal(
   }
 
   const ctx = ap._audioContext;
+  const bus = busFor(ap, effectData.bus);
+  if (!bus) {
+    console.warn('[audio-player] Cannot play: not initialized');
+    return -1;
+  }
 
   if (ctx.state === 'suspended') {
     ctx.resume().catch(() => {});
   }
 
   const source = ctx.createBufferSource();
-  const gainNode = ctx.createGain();
-  const panner = ctx.createStereoPanner();
 
   source.buffer = buffer;
   source.loop = repeat;
@@ -255,82 +358,21 @@ function playInternal(
   source.playbackRate.value = effectData.speedShift;
   source.detune.value = effectData.pitchShift * 100;
 
-  // Apply volume and pan
-  gainNode.gain.value = clampVolume(effectData.volume);
-  panner.pan.value = Math.max(-1, Math.min(1, effectData.pan));
-
-  // Build EQ filter chain
-  const filters: BiquadFilterNode[] = [];
-  if (effectData.mix.length > 0) {
-    const freqs = computeBandFrequencies(effectData.mix.length);
-    for (let i = 0; i < effectData.mix.length; i++) {
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'peaking';
-      filter.frequency.value = freqs[i];
-      filter.Q.value = 1.0;
-      filter.gain.value = effectData.mix[i] * 12; // -12 to +12 dB
-      filters.push(filter);
-    }
-  }
-
-  // Spatial panner (HRTF) when spatial mode is enabled
-  let spatialPanner: PannerNode | null = null;
-  if (effectData.spatial) {
-    spatialPanner = ctx.createPanner();
-    spatialPanner.panningModel = 'HRTF';
-    spatialPanner.distanceModel = 'inverse';
-    spatialPanner.positionX.value = effectData.spatialX;
-    spatialPanner.positionY.value = effectData.spatialY;
-    spatialPanner.positionZ.value = effectData.spatialZ;
-  }
-
-  // Reverb send gain (wet path)
-  const reverbSend = ctx.createGain();
-  reverbSend.gain.value = Math.max(0, Math.min(1, effectData.reverb));
-
-  // Chain: source → [filters] → gain → panner/spatialPanner → master (dry)
-  //                                      ↓
-  //                                 reverbSend → convolver → master (wet)
-  let lastNode: AudioNode = source;
-
-  for (const filter of filters) {
-    lastNode.connect(filter);
-    lastNode = filter;
-  }
-
-  lastNode.connect(gainNode);
-
-  let pannerOut: AudioNode;
-  if (effectData.spatial && spatialPanner) {
-    gainNode.connect(spatialPanner);
-    spatialPanner.connect(ap._masterGain);
-    pannerOut = spatialPanner;
-  } else {
-    gainNode.connect(panner);
-    panner.connect(ap._masterGain);
-    pannerOut = panner;
-  }
-
-  // Connect reverb wet path
-  if (ap._reverbConvolver) {
-    pannerOut.connect(reverbSend);
-    reverbSend.connect(ap._reverbConvolver);
-  }
+  const chain = buildVoiceChain(ctx, source, effectData, bus);
 
   const sourceId = ap._nextSourceId++;
   const startTime = ctx.currentTime;
   ap._activeSources.set(sourceId, {
     source,
-    gain: gainNode,
-    panner,
-    filters,
-    spatialPanner,
-    reverbSend,
+    ...chain,
     startTime,
     offset: effectData.offset,
     workletNode: null,
     sourcePosition: 0,
     isStretched: false,
+    bus: bus.name,
+    head: null,
+    isInput: false,
   });
 
   // Auto-cleanup on end
@@ -361,6 +403,7 @@ function play(
     reverb: effect?.reverb ?? 0,
     transitionBuffer: effect?.transitionBuffer ?? 0,
     offset: 0,
+    bus: effect?.bus ?? MAIN_BUS,
   });
 }
 
@@ -386,6 +429,11 @@ function playStretched(
   }
 
   const ctx = ap._audioContext;
+  const bus = busFor(ap, effectData.bus);
+  if (!bus) {
+    console.warn('[audio-player] Cannot play: not initialized');
+    return -1;
+  }
 
   if (ctx.state === 'suspended') {
     ctx.resume().catch(() => {});
@@ -451,75 +499,20 @@ function playStretched(
     }
   };
 
-  // Build downstream chain (same as playInternal)
-  const gainNode = ctx.createGain();
-  const panner = ctx.createStereoPanner();
-  gainNode.gain.value = clampVolume(effectData.volume);
-  panner.pan.value = Math.max(-1, Math.min(1, effectData.pan));
-
-  const filters: BiquadFilterNode[] = [];
-  if (effectData.mix.length > 0) {
-    const freqs = computeBandFrequencies(effectData.mix.length);
-    for (let i = 0; i < effectData.mix.length; i++) {
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'peaking';
-      filter.frequency.value = freqs[i];
-      filter.Q.value = 1.0;
-      filter.gain.value = effectData.mix[i] * 12;
-      filters.push(filter);
-    }
-  }
-
-  let spatialPanner: PannerNode | null = null;
-  if (effectData.spatial) {
-    spatialPanner = ctx.createPanner();
-    spatialPanner.panningModel = 'HRTF';
-    spatialPanner.distanceModel = 'inverse';
-    spatialPanner.positionX.value = effectData.spatialX;
-    spatialPanner.positionY.value = effectData.spatialY;
-    spatialPanner.positionZ.value = effectData.spatialZ;
-  }
-
-  const reverbSend = ctx.createGain();
-  reverbSend.gain.value = Math.max(0, Math.min(1, effectData.reverb));
-
-  // Wire: workletNode → [filters] → gain → panner → master
-  let lastNode: AudioNode = workletNode;
-  for (const filter of filters) {
-    lastNode.connect(filter);
-    lastNode = filter;
-  }
-  lastNode.connect(gainNode);
-
-  let pannerOut: AudioNode;
-  if (effectData.spatial && spatialPanner) {
-    gainNode.connect(spatialPanner);
-    spatialPanner.connect(ap._masterGain);
-    pannerOut = spatialPanner;
-  } else {
-    gainNode.connect(panner);
-    panner.connect(ap._masterGain);
-    pannerOut = panner;
-  }
-
-  if (ap._reverbConvolver) {
-    pannerOut.connect(reverbSend);
-    reverbSend.connect(ap._reverbConvolver);
-  }
+  const chain = buildVoiceChain(ctx, workletNode, effectData, bus);
 
   const startTime = ctx.currentTime;
   ap._activeSources.set(sourceId, {
     source: null,
-    gain: gainNode,
-    panner,
-    filters,
-    spatialPanner,
-    reverbSend,
+    ...chain,
     startTime,
     offset: effectData.offset,
     workletNode,
     sourcePosition: sourcePos,
     isStretched: true,
+    bus: bus.name,
+    head: null,
+    isInput: false,
   });
 
   return sourceId;
@@ -542,6 +535,7 @@ function _playController(
     reverb: controller.reverb,
     transitionBuffer: controller.transitionBuffer,
     offset: controller._pauseOffset,
+    bus: controller.bus,
   });
 }
 
@@ -553,7 +547,10 @@ function _getActiveSource(
 }
 
 function stopActive(active: ActiveSource): void {
-  if (active.isStretched) {
+  if (active.isInput) {
+    // The caller's source keeps running; only the engine's chain comes down.
+    disconnectVoice(active, active.head);
+  } else if (active.isStretched) {
     if (active.workletNode) {
       active.workletNode.port.postMessage({ type: 'stop' });
       active.workletNode.disconnect();
@@ -605,6 +602,255 @@ function unmute(ap: AudioPlayerT): void {
   }
 }
 
+// ── Audio context ──
+
+function getAudioContext(ap: AudioPlayerT): AudioContext | null {
+  return ap._audioContext;
+}
+
+// ── Buses ──
+
+/** Keeps the saved `buses` list in step with a live or pending bus. */
+function storeBusConfig(ap: AudioPlayerT, config: AudioBusConfig): void {
+  const existing = ap.buses.find((bus) => bus.name === config.name);
+  if (existing) {
+    existing.volume = config.volume;
+    existing.muted = config.muted;
+  } else {
+    ap.buses.push({ ...config });
+  }
+}
+
+function busExists(ap: AudioPlayerT, name: string): boolean {
+  return (
+    name === MAIN_BUS ||
+    ap._buses.has(name) ||
+    ap.buses.some((bus) => bus.name === name)
+  );
+}
+
+function addBus(
+  ap: AudioPlayerT,
+  name: string,
+  options?: AudioBusOptions,
+): boolean {
+  if (!isValidBusName(name)) {
+    console.warn(
+      `[audio-player] "${String(name)}" cannot be a bus name (empty, or the reserved "${MASTER_BUS}").`,
+    );
+    return false;
+  }
+  if (busExists(ap, name)) {
+    console.warn(`[audio-player] Audio bus "${name}" already exists.`);
+    return false;
+  }
+
+  const config: AudioBusConfig = {
+    name,
+    volume: clampVolume(options?.volume ?? 1),
+    muted: options?.muted ?? false,
+  };
+  storeBusConfig(ap, config);
+
+  // Before init the config is enough: init builds every declared bus.
+  if (ap._audioContext && ap._masterGain) {
+    ap._buses.set(
+      name,
+      createBus(ap._audioContext, config, ap._masterGain, ap._reverbConvolver),
+    );
+  }
+  return true;
+}
+
+function removeBus(ap: AudioPlayerT, name: string): boolean {
+  if (name === MAIN_BUS || name === MASTER_BUS) {
+    console.warn(`[audio-player] The "${name}" bus cannot be removed.`);
+    return false;
+  }
+  if (!busExists(ap, name)) return false;
+
+  const index = ap.buses.findIndex((bus) => bus.name === name);
+  if (index !== -1) ap.buses.splice(index, 1);
+
+  const bus = ap._buses.get(name);
+  const main = ap._buses.get(MAIN_BUS);
+  if (bus) {
+    if (main) {
+      for (const [, active] of ap._activeSources) {
+        if (active.bus !== name) continue;
+        moveVoice(active, bus, main);
+        active.bus = MAIN_BUS;
+      }
+    }
+    disposeBus(bus);
+    ap._buses.delete(name);
+  }
+  return true;
+}
+
+function getBusNames(ap: AudioPlayerT): string[] {
+  const names = new Set<string>([MAIN_BUS]);
+  for (const bus of ap.buses) names.add(bus.name);
+  for (const name of ap._buses.keys()) names.add(name);
+  return [...names];
+}
+
+function currentBusConfig(
+  ap: AudioPlayerT,
+  name: string,
+): AudioBusConfig | null {
+  if (!busExists(ap, name)) return null;
+  const live = ap._buses.get(name);
+  if (live) return { name, volume: live.volume, muted: live.muted };
+  const saved = ap.buses.find((bus) => bus.name === name);
+  return saved ? { ...saved } : { name, volume: 1, muted: false };
+}
+
+function updateBus(
+  ap: AudioPlayerT,
+  name: string,
+  change: AudioBusOptions,
+): boolean {
+  const config = currentBusConfig(ap, name);
+  if (!config) {
+    console.warn(`[audio-player] No audio bus named "${name}".`);
+    return false;
+  }
+  if (change.volume !== undefined) config.volume = clampVolume(change.volume);
+  if (change.muted !== undefined) config.muted = change.muted;
+
+  const live = ap._buses.get(name);
+  if (live) setBusLevel(live, config.volume, config.muted);
+  storeBusConfig(ap, config);
+  return true;
+}
+
+function getBusVolume(ap: AudioPlayerT, name: string): number {
+  return currentBusConfig(ap, name)?.volume ?? -1;
+}
+
+function setBusVolume(ap: AudioPlayerT, name: string, volume: number): boolean {
+  return updateBus(ap, name, { volume });
+}
+
+function muteBus(ap: AudioPlayerT, name: string): boolean {
+  return updateBus(ap, name, { muted: true });
+}
+
+function unmuteBus(ap: AudioPlayerT, name: string): boolean {
+  return updateBus(ap, name, { muted: false });
+}
+
+function getBusInput(ap: AudioPlayerT, name: string): AudioNode | null {
+  const bus = ap._buses.get(name);
+  if (!bus) {
+    console.warn(
+      `[audio-player] No live audio bus named "${name}" (is the player initialized?).`,
+    );
+    return null;
+  }
+  return bus.input;
+}
+
+// ── Live inputs ──
+
+function openInput(
+  ap: AudioPlayerT,
+  options?: OpenInputOptions,
+): InputController | null {
+  const ctx = ap._audioContext;
+  const effect = options?.effect ?? null;
+  const busName = options?.bus ?? effect?.bus ?? MAIN_BUS;
+  const bus = ctx ? busFor(ap, busName) : null;
+  if (!ctx || !bus) {
+    console.warn('[audio-player] Cannot open an input: not initialized');
+    return null;
+  }
+
+  if (ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+
+  const settings: VoiceSettings = {
+    volume: effect?.volume ?? 1.0,
+    pan: effect?.pan ?? 0,
+    mix: effect?.mix ? [...effect.mix] : [],
+    spatial: effect?.spatial ?? false,
+    spatialX: effect?.spatialX ?? 0,
+    spatialY: effect?.spatialY ?? 0,
+    spatialZ: effect?.spatialZ ?? 0,
+    reverb: effect?.reverb ?? 0,
+  };
+
+  const head = ctx.createGain();
+  const chain = buildVoiceChain(ctx, head, settings, bus);
+
+  const sourceId = ap._nextSourceId++;
+  ap._activeSources.set(sourceId, {
+    source: null,
+    ...chain,
+    startTime: ctx.currentTime,
+    offset: 0,
+    workletNode: null,
+    sourcePosition: 0,
+    isStretched: false,
+    bus: bus.name,
+    head,
+    isInput: true,
+  });
+
+  return new InputController(
+    ap,
+    sourceId,
+    head,
+    { ...settings, bus: bus.name },
+    () => stop(ap, sourceId),
+  );
+}
+
+// ── Inserts ──
+
+function stageFor(ap: AudioPlayerT, name: string): InsertStage | null {
+  const stage =
+    name === MASTER_BUS ? ap._masterStage : (ap._buses.get(name) ?? null);
+  if (!stage) {
+    console.warn(
+      `[audio-player] No live audio bus named "${name}" (is the player initialized?).`,
+    );
+  }
+  return stage;
+}
+
+function setInsert(
+  ap: AudioPlayerT,
+  name: string,
+  entry: AudioNode,
+  exit?: AudioNode,
+): boolean {
+  const ctx = ap._audioContext;
+  const stage = ctx ? stageFor(ap, name) : null;
+  if (!ctx || !stage) return false;
+
+  const insert = { entry, exit: exit ?? entry };
+  const problem = insertProblem(ctx, insert);
+  if (problem) {
+    console.error(
+      `[audio-player] Cannot set the "${name}" insert: ${problem}.`,
+    );
+    return false;
+  }
+  spliceInsert(ctx, stage, insert);
+  return true;
+}
+
+function clearInsert(ap: AudioPlayerT, name: string): boolean {
+  const ctx = ap._audioContext;
+  const stage = ctx ? stageFor(ap, name) : null;
+  if (!ctx || !stage) return false;
+  spliceInsert(ctx, stage, null);
+  return true;
+}
+
 export const AudioPlayer: AudioPlayerMethods = {
   type: 'audio-player',
   init,
@@ -615,6 +861,18 @@ export const AudioPlayer: AudioPlayerMethods = {
   setMasterVolume,
   mute,
   unmute,
+  getAudioContext,
+  addBus,
+  removeBus,
+  getBusNames,
+  getBusVolume,
+  setBusVolume,
+  muteBus,
+  unmuteBus,
+  getBusInput,
+  openInput,
+  setInsert,
+  clearInsert,
   _playController,
   _getActiveSource,
 };

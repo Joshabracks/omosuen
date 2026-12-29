@@ -763,10 +763,81 @@ one per name.*
 - `reverb?: number` (default `0`, 0…1), `mix?: number[]` (default `[]`, multi-band EQ, each −1…1)
 - `spatial?: boolean` (default `false`) + `spatialX/Y/Z?: number` (default `0`) — HRTF 3D position
 - `transitionBuffer?: number` (default `150`) — ms pre-buffer for seamless effect transitions
+- `bus?: string` (default `'main'`) — the audio-player bus the sound plays on
 
 **`audio-player`** — Web Audio manager: decodes buffers, plays tracks with effects. *Unique:
 one per scene.*
 - `masterVolume?: number` (default `1.0`), `muted?: boolean` (default `false`)
+- `buses?: { name, volume?, muted? }[]` (default `[]`) — named buses, saved with the scene
+
+#### Buses, live inputs and inserts
+
+Every sound plays on a **bus**: a named group with its own level. `main` always exists; declare
+others in the `buses` option or with `addBus`. A sound picks its bus through its audio-effect's
+`bus` field. A name with no bus behind it falls back to `main` with one warning.
+
+```
+voice:   source → EQ → volume → pan / spatial ──────→ bus
+                                    └→ reverb send ──→ bus (wet)
+bus:     input → [insert] → bus volume → master volume → [master insert] → speakers
+```
+
+```js
+const player = await Omosuen.newComponent('audio-player', {
+  name: 'Audio', buses: [{ name: 'music', volume: 0.8 }, { name: 'sfx' }],
+});
+player.setBusVolume('music', 0.5);   // also muteBus / unmuteBus / addBus / removeBus
+```
+
+Bus volume and mute apply to a bus's sounds **and** their reverb. `removeBus` moves the bus's
+playing sounds to `main`.
+
+A **live input** plays any Web Audio source through the engine's per-sound chain — the same EQ,
+volume, pan or spatial position, reverb send and bus a track gets. `openInput` returns an
+`InputController`: connect to its `node`, and use the same live setters a `TrackController` has
+(`volume`, `pan`, `mix`, `spatial`, `setSpatialPosition`, `reverb`, `bus`).
+
+```js
+const ctx = player.getAudioContext();
+const input = player.openInput({ bus: 'music', effect: { reverb: 0.3 } });
+const osc = ctx.createOscillator();
+osc.connect(input.node);
+osc.start();
+input.setSpatialPosition(2, 0, -1);
+input.close();          // removes the engine's chain; `osc` is yours to stop
+```
+
+A live input has no pitch, speed, pause or seek — those belong to whatever makes the sound.
+`getBusInput(name)` returns a bus's raw input node for audio that should skip the per-sound
+chain.
+
+An **insert** puts your own effect nodes inside a bus, or after the master volume with the
+reserved name `'master'`. Pass the node the signal enters and the node it leaves (one node can
+be both). The switch is click-free.
+
+```js
+const delay = ctx.createDelay();     // … wire up your effect …
+player.setInsert('sfx', delay);      // setInsert(name, entry, exit?)
+player.clearInsert('sfx');
+```
+
+Things to know:
+- Nodes must be made on the player's own context (`getAudioContext()`); anything else is refused.
+- An insert processes a bus's direct sound only, not its reverb (the reverb is shared).
+- Buses are saved with the scene. Live inputs and inserts hold your nodes, so they are not:
+  rebuild them after a scene loads. A disposed player closes its context and they stop with it.
+- The engine connects and disconnects your nodes but never stops or frees them.
+- Spatial (HRTF) sound is the expensive part. Use one spatial input per sound-making thing, not
+  one per note.
+
+**Using an audio library.** Any library built on Web Audio works through these two features
+with no plugin, as long as it can run on an existing `AudioContext`. Point it at
+`player.getAudioContext()` before creating any of its nodes, then connect its output to a live
+input's `node`. For a library effect as an insert, create two plain gain nodes on the context,
+connect the library's effect between them with the library's own connect call, and pass the two
+gain nodes to `setInsert`. If the library schedules sounds slightly ahead of time for tight
+musical timing (a "look-ahead"), set that to zero for sounds triggered by game events, or they
+will play noticeably late.
 
 ### UI
 
@@ -883,7 +954,8 @@ npm run lint        # eslint . --ext .ts
 Building compiles the Rust crates in [wasm/](wasm/) to WASM and base64-embeds them into the
 bundle (see [build-tools/wasm.mjs](build-tools/wasm.mjs)); a `wasm32-unknown-unknown` Rust
 target is required. WASM parity is pinned by golden-snapshot suites
-(`npm run test:wasm`, `test:wasm-mesh`, `test:wasm-audio`).
+(`npm run test:wasm`, `test:wasm-mesh`, `test:wasm-audio`). `npm run test:audio-graph` pins the
+audio routing (voice chain, buses, inserts).
 
 ## License
 

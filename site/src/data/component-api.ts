@@ -1085,6 +1085,7 @@ export const COMPONENT_API: Record<string, ComponentApiDoc> = {
       O("spatialY", "number?", "Spatial Y.", "0"),
       O("spatialZ", "number?", "Spatial Z.", "0"),
       O("transitionBuffer", "number?", "Pitch transition pre-buffer ms.", "150"),
+      O("bus", "string?", "Audio-player bus the sound plays on.", "'main'"),
     ]),
     data: [
       O("pitchShift", "number", "Pitch shift (semitones)."),
@@ -1098,6 +1099,7 @@ export const COMPONENT_API: Record<string, ComponentApiDoc> = {
       O("spatialY", "number", "Spatial Y."),
       O("spatialZ", "number", "Spatial Z."),
       O("transitionBuffer", "number", "Transition buffer ms."),
+      O("bus", "string", "Bus name; an unknown name falls back to 'main'."),
     ],
     methods: [
       M("init", "init()", "No-op init."),
@@ -1109,10 +1111,14 @@ export const COMPONENT_API: Record<string, ComponentApiDoc> = {
     options: withBaseOptions([
       O("masterVolume", "number?", "Master volume 0–1.", "1"),
       O("muted", "boolean?", "Mute output.", "false"),
+      O("buses", "{ name, volume?, muted? }[]?", "Named buses ('main' always exists).", "[]"),
     ]),
     data: [
       O("masterVolume", "number", "Master volume."),
       O("muted", "boolean", "Muted flag."),
+      O("buses", "AudioBusConfig[]", "Saved bus list (name, volume, muted)."),
+      O("_buses", "Map<string,AudioBus>", "Live buses by name."),
+      O("_masterStage", "InsertStage | null", "Final stage: master gain → insert → output."),
       O("_audioContext", "AudioContext | null", "Web Audio context."),
       O("_masterGain", "GainNode | null", "Master gain node."),
       O("_activeSources", "Map<number,ActiveSource>", "Playing sources."),
@@ -1139,6 +1145,38 @@ export const COMPONENT_API: Record<string, ComponentApiDoc> = {
       ]),
       M("mute", "mute()", "Mute output."),
       M("unmute", "unmute()", "Unmute output."),
+      M("getAudioContext", "getAudioContext()", "The player's AudioContext (null before init)."),
+      M("addBus", "addBus(name, options?)", "Declare a bus; false if the name is taken or reserved.", [
+        A("name", "string", "Bus name ('master' is reserved)."),
+        A("options", "{ volume?, muted? }?", "Starting level."),
+      ]),
+      M("removeBus", "removeBus(name)", "Remove a bus; its playing sounds move to 'main'.", [
+        A("name", "string", "Bus name ('main' cannot be removed)."),
+      ]),
+      M("getBusNames", "getBusNames()", "Names of all buses."),
+      M("getBusVolume", "getBusVolume(name)", "Bus volume, or -1 if there is no such bus.", [
+        A("name", "string", "Bus name."),
+      ]),
+      M("setBusVolume", "setBusVolume(name, v)", "Set a bus's volume (sound and its reverb).", [
+        A("name", "string", "Bus name."),
+        A("v", "number", "Volume 0–1."),
+      ]),
+      M("muteBus", "muteBus(name)", "Mute a bus.", [A("name", "string", "Bus name.")]),
+      M("unmuteBus", "unmuteBus(name)", "Unmute a bus.", [A("name", "string", "Bus name.")]),
+      M("getBusInput", "getBusInput(name)", "A bus's raw input node (skips the per-sound chain).", [
+        A("name", "string", "Bus name."),
+      ]),
+      M("openInput", "openInput(options?)", "Open a live input; returns an InputController.", [
+        A("options", "{ bus?, effect? }?", "Bus and starting settings (audio-effect or plain object)."),
+      ]),
+      M("setInsert", "setInsert(name, entry, exit?)", "Splice your effect nodes into a bus or 'master'.", [
+        A("name", "string", "Bus name, or 'master' for the final stage."),
+        A("entry", "AudioNode", "Node the signal enters."),
+        A("exit", "AudioNode?", "Node the signal leaves (defaults to entry)."),
+      ]),
+      M("clearInsert", "clearInsert(name)", "Remove a bus's insert.", [
+        A("name", "string", "Bus name, or 'master'."),
+      ]),
     ],
   },
 

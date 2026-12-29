@@ -1,7 +1,8 @@
-import type { AudioPlayerT, ActiveSource } from './data';
+import type { AudioPlayerT } from './data';
 import type { AudioTrackT } from '../audio-track/data';
 import type { AudioEffectT } from '../audio-effect/data';
 import { AudioPlayer } from './methods';
+import { VoiceController } from './voice-controller';
 
 /**
  * Convenience wrapper for concurrent track playback.
@@ -10,6 +11,7 @@ import { AudioPlayer } from './methods';
  * Deep-copies the effect data so mutations don't affect the
  * original AudioEffect component. Setters perform live updates
  * on the underlying Web Audio nodes when a source is playing.
+ * Volume, pan, EQ, spatial, reverb and bus come from VoiceController.
  *
  * @example
  * ```typescript
@@ -21,25 +23,14 @@ import { AudioPlayer } from './methods';
  * tc.stop();   // stops and resets position
  * ```
  */
-export class TrackController {
-  private _audioPlayer: AudioPlayerT;
+export class TrackController extends VoiceController {
   private _track: AudioTrackT;
-  private _sourceId: number | null = null;
   private _repeat: boolean;
 
-  // Deep-copied effect data
+  // Deep-copied effect data (the shared settings live on VoiceController)
   private _pitchShift: number;
   private _speedShift: number;
-  private _volume: number;
-  private _pan: number;
-  private _mix: number[];
-  private _spatial: boolean;
-  private _spatialX: number;
-  private _spatialY: number;
-  private _spatialZ: number;
-  private _reverb: number;
   private _transitionBuffer: number;
-  private _crossfadeTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Offset into buffer for resume-from-pause (seconds). */
   _pauseOffset: number = 0;
@@ -47,70 +38,16 @@ export class TrackController {
   constructor(
     audioPlayer: AudioPlayerT,
     track: AudioTrackT,
-    effect?: AudioEffectT,
+    effect?: AudioEffectT | null,
     repeat: boolean = false,
   ) {
-    this._audioPlayer = audioPlayer;
+    super(audioPlayer, effect);
     this._track = track;
     this._repeat = repeat;
 
-    // Deep copy effect values (or defaults)
     this._pitchShift = effect?.pitchShift ?? 0;
     this._speedShift = effect?.speedShift ?? 1.0;
-    this._volume = effect?.volume ?? 1.0;
-    this._pan = effect?.pan ?? 0;
-    this._mix = effect?.mix ? [...effect.mix] : [];
-    this._spatial = effect?.spatial ?? false;
-    this._spatialX = effect?.spatialX ?? 0;
-    this._spatialY = effect?.spatialY ?? 0;
-    this._spatialZ = effect?.spatialZ ?? 0;
-    this._reverb = effect?.reverb ?? 0;
     this._transitionBuffer = effect?.transitionBuffer ?? 0;
-  }
-
-  // ── Helpers ──
-
-  private _getActiveSource(): ActiveSource | undefined {
-    if (this._sourceId === null) return undefined;
-    return AudioPlayer._getActiveSource(this._audioPlayer, this._sourceId);
-  }
-
-  /**
-   * Micro-crossfade: fade gain to near-zero, apply change, fade back up.
-   * Masks discontinuities from stretcher.clear() and panner rewiring.
-   */
-  private _crossfadeParam(active: ActiveSource, apply: () => void): void {
-    const ctx = this._audioPlayer._audioContext;
-    if (!ctx) {
-      apply();
-      return;
-    }
-
-    if (this._crossfadeTimer !== null) {
-      clearTimeout(this._crossfadeTimer);
-      this._crossfadeTimer = null;
-    }
-
-    const gain = active.gain.gain;
-    const now = ctx.currentTime;
-    const fadeSec = 0.01;
-    const vol = Math.max(this._volume, 0.001);
-
-    gain.cancelScheduledValues(now);
-    gain.setValueAtTime(gain.value, now);
-    gain.exponentialRampToValueAtTime(0.001, now + fadeSec);
-
-    this._crossfadeTimer = setTimeout(
-      () => {
-        this._crossfadeTimer = null;
-        apply();
-        const t = ctx.currentTime;
-        gain.cancelScheduledValues(t);
-        gain.setValueAtTime(0.001, t);
-        gain.exponentialRampToValueAtTime(vol, t + fadeSec);
-      },
-      fadeSec * 1000 + 2,
-    );
   }
 
   /** The AudioTrack this controller wraps. */
@@ -194,154 +131,6 @@ export class TrackController {
       } else if (active.source) {
         active.source.playbackRate.value = this._speedShift;
       }
-    }
-  }
-
-  get volume(): number {
-    return this._volume;
-  }
-  set volume(v: number) {
-    this._volume = Math.max(0, Math.min(1, v));
-    const active = this._getActiveSource();
-    if (active) {
-      active.gain.gain.value = this._volume;
-    }
-  }
-
-  get pan(): number {
-    return this._pan;
-  }
-  set pan(v: number) {
-    this._pan = Math.max(-1, Math.min(1, v));
-    const active = this._getActiveSource();
-    if (active && !this._spatial) {
-      active.panner.pan.value = this._pan;
-    }
-  }
-
-  get mix(): number[] {
-    return [...this._mix];
-  }
-  set mix(arr: number[]) {
-    this._mix = [...arr];
-    const active = this._getActiveSource();
-    if (active) {
-      for (let i = 0; i < active.filters.length && i < this._mix.length; i++) {
-        active.filters[i].gain.value = this._mix[i] * 12;
-      }
-    }
-  }
-
-  /** Update a single EQ band live. */
-  setMixBand(index: number, value: number): void {
-    if (index >= 0 && index < this._mix.length) {
-      this._mix[index] = value;
-    }
-    const active = this._getActiveSource();
-    if (active && index >= 0 && index < active.filters.length) {
-      active.filters[index].gain.value = value * 12;
-    }
-  }
-
-  get spatial(): boolean {
-    return this._spatial;
-  }
-  set spatial(v: boolean) {
-    if (v === this._spatial) return;
-    this._spatial = v;
-    const active = this._getActiveSource();
-    if (!active) return;
-
-    const ctx = this._audioPlayer._audioContext;
-    const masterGain = this._audioPlayer._masterGain;
-    if (!ctx || !masterGain) return;
-
-    this._crossfadeParam(active, () => {
-      const oldPannerOut: AudioNode = active.spatialPanner || active.panner;
-      oldPannerOut.disconnect();
-
-      if (v) {
-        // Stereo → Spatial: create PannerNode, rewire
-        const sp = ctx.createPanner();
-        sp.panningModel = 'HRTF';
-        sp.distanceModel = 'inverse';
-        sp.positionX.value = this._spatialX;
-        sp.positionY.value = this._spatialY;
-        sp.positionZ.value = this._spatialZ;
-        active.gain.disconnect();
-        active.gain.connect(sp);
-        sp.connect(masterGain);
-        if (this._audioPlayer._reverbConvolver) {
-          sp.connect(active.reverbSend);
-        }
-        active.spatialPanner = sp;
-      } else {
-        // Spatial → Stereo: reconnect stereo panner
-        active.gain.disconnect();
-        active.gain.connect(active.panner);
-        active.panner.connect(masterGain);
-        if (this._audioPlayer._reverbConvolver) {
-          active.panner.connect(active.reverbSend);
-        }
-        active.spatialPanner = null;
-      }
-    });
-  }
-
-  get spatialX(): number {
-    return this._spatialX;
-  }
-  set spatialX(v: number) {
-    this._spatialX = v;
-    const active = this._getActiveSource();
-    if (active && active.spatialPanner) {
-      active.spatialPanner.positionX.value = v;
-    }
-  }
-
-  get spatialY(): number {
-    return this._spatialY;
-  }
-  set spatialY(v: number) {
-    this._spatialY = v;
-    const active = this._getActiveSource();
-    if (active && active.spatialPanner) {
-      active.spatialPanner.positionY.value = v;
-    }
-  }
-
-  get spatialZ(): number {
-    return this._spatialZ;
-  }
-  set spatialZ(v: number) {
-    this._spatialZ = v;
-    const active = this._getActiveSource();
-    if (active && active.spatialPanner) {
-      active.spatialPanner.positionZ.value = v;
-    }
-  }
-
-  /** Set spatial position (all three axes at once). */
-  setSpatialPosition(x: number, y: number, z: number): void {
-    this._spatialX = x;
-    this._spatialY = y;
-    this._spatialZ = z;
-    const active = this._getActiveSource();
-    if (active && active.spatialPanner) {
-      active.spatialPanner.positionX.value = x;
-      active.spatialPanner.positionY.value = y;
-      active.spatialPanner.positionZ.value = z;
-    }
-  }
-
-  get reverb(): number {
-    return this._reverb;
-  }
-  set reverb(v: number) {
-    this._reverb = Math.max(0, Math.min(1, v));
-    const active = this._getActiveSource();
-    if (active) {
-      active.reverbSend.gain.value = this._reverb;
     }
   }
 

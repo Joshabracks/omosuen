@@ -18,6 +18,7 @@ import {
   sameComponent,
   registerByType,
   registerByName as registerNameEntry,
+  unregisterByName as unregisterNameEntry,
 } from '../component-lookup-registry';
 import { NexusT } from './data';
 import {
@@ -140,6 +141,7 @@ export interface NexusMethods extends ComponentMethods {
     n: NexusT,
     components: ComponentData[] | { [index: string]: ComponentData },
   ) => void;
+  removeComponent: (n: NexusT, component: ComponentData) => boolean;
   getComponentById: (
     n: NexusT,
     id: number,
@@ -283,6 +285,59 @@ export const Nexus: NexusMethods = {
     if (registerByName) {
       registerNameEntry(component);
     }
+  },
+  /**
+   * Takes a component out of this nexus WITHOUT disposing it. A removed nexus
+   * takes its whole subtree with it. The component keeps all of its state and
+   * simply stops taking part: no update, no world transform, no rendering,
+   * and tree queries (`getComponentByType` and friends) no longer find it.
+   * Put it back, here or under any other nexus, with `addComponent`.
+   *
+   * For pooling entities and for parking what is out of play, in place of
+   * disposing and rebuilding. Nothing is freed: a removed component that is
+   * never added back must still be disposed (`markForDisposal(component)`)
+   * when it is finished with.
+   *
+   * A component added with `registerByName` loses that registration; pass
+   * `registerByName` again when adding it back.
+   *
+   * Remove a component only after it has initialized (`await
+   * component.ready`): one removed while still waiting in the init queue is
+   * dropped from the queue and is not initialized when added back.
+   *
+   * @returns false (with a warning) when the component is not a child of
+   *   this nexus; true once removed.
+   */
+  removeComponent: (n: NexusT, component: ComponentData): boolean => {
+    const raw = rawOf(component);
+    if (
+      !component.parent ||
+      !sameComponent(component.parent, n) ||
+      !n.components.some((c) => rawOf(c) === raw)
+    ) {
+      console.warn(
+        `[nexus] removeComponent: '${component.name}' is not a child of '${n.name}'`,
+      );
+      return false;
+    }
+
+    // Leaves the array, and the old ancestors' update-work and
+    // transform-work flags and the controllers' tree caches are put right.
+    detachFromParent(component);
+
+    // The cameras' collected lists still hold it (or what is under it).
+    if (RENDERABLE_TYPES.has(component.type)) {
+      bumpRenderableVersion(component.type as RenderableType);
+    } else if (component.type === 'nexus') {
+      bumpSubtreeRenderables(component as NexusT);
+    }
+    // The type registry is left as it is: its queries are scoped to a
+    // subtree by the `parent` chain, which no longer reaches this component,
+    // and registering it again on the way back is a no-op. The name registry
+    // is a plain list, so the entry is dropped here: pass `registerByName`
+    // again when adding the component back if it was registered by name.
+    unregisterNameEntry(component);
+    return true;
   },
   addComponents: (
     n: NexusT,

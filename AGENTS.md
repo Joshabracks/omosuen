@@ -447,6 +447,15 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   no sprite and every count reads 0. Fog-of-war retains from its `update` (past the
   `memory: 'none'` bail) and releases in `dispose`. A new reader of `sceneIndex` must retain
   it, or it will read an empty index in a scene without fog-of-war.
+- **`nexus.removeComponent(component)` detaches without disposing.** The component (a nexus
+  takes its subtree) keeps its state and stops taking part: no update, no world transform, no
+  rendering, and tree queries no longer find it. `addComponent` puts it back anywhere. It is
+  for pooling and parking; nothing is freed, so a parked component that is never re-added
+  still needs `markForDisposal`. It goes through the same `detachFromParent` a move does, then
+  bumps the renderable versions. The type registry is left alone (its queries are scoped by
+  the `parent` chain); the name-registry entry is dropped, so pass `registerByName` again on
+  re-add. A component removed while still in the init queue is dropped from it and not
+  initialized on re-add.
 - **`_hasUpdateWork` follows the method registry.** Registering or unregistering a component
   type's `update` after instances exist bumps `updateWorkEpoch` (`types.ts`); the next
   `updateScene` recomputes the scene's flags once and `addComponent` recomputes a subtree

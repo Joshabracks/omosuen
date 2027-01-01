@@ -434,6 +434,14 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   the dev bundle via the `__DEV_BUILD__` define, off in production) reports a direct write to a
   static transform once per transform; it visits every static transform every frame, so turn it
   off before measuring (`nexus-stress-test` does).
+- **"Is this on screen" is asked, not maintained.** There is no `transform.onScreen` field.
+  `transform.isOnScreen()` (`isTransformOnScreen` in `transform/on-screen.ts`, which takes a raw
+  or Proxy transform and is what engine code calls) tests the transform's world position against
+  every camera when called and remembers the answer until the cameras are next resolved, so the
+  cost follows the callers (animation controllers), not the nexus count. From an `update` it
+  reflects the previous frame's cameras and world position. `updateOnScreenFlags` now only
+  resolves the cameras and, while the scene index has a reader, walks the tree to fill it; with
+  no fog-of-war it does not walk the tree at all. Don't reintroduce a per-nexus flag.
 - **The scene index is filled only while something reads it.** `scene-index.ts` keeps a set of
   consumer ids (`retainSceneIndex` / `releaseSceneIndex`); with none, the on-screen pass visits
   no sprite and every count reads 0. Fog-of-war retains from its `update` (past the

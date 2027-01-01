@@ -1,6 +1,7 @@
 import { ComponentData, ComponentMethods, castTo, rawOf } from '../types';
 import { TransformT } from './data';
 import { noteMobilityChanged, noteTransformChanged } from './mobility';
+import { isTransformOnScreen } from './on-screen';
 import type { TransformMobility } from './mobility';
 import { Vector3D } from '../../math';
 import { NexusT } from '../nexus';
@@ -21,6 +22,7 @@ export interface TransformMethods extends ComponentMethods {
   getRotation: (transform: TransformT) => Vector3D;
   setScale: (transform: TransformT, x: number, y: number, z: number) => void;
   setMobility: (transform: TransformT, mobility: TransformMobility) => void;
+  isOnScreen: (transform: TransformT) => boolean;
   scaleBy: (transform: TransformT, sx: number, sy: number, sz: number) => void;
   getScale: (transform: TransformT) => Vector3D;
   /**
@@ -256,6 +258,16 @@ export const Transform: TransformMethods = {
     const out = new Vector3D(0, 0, 0);
     composeWorld(transform, null, null, out);
     return out;
+  },
+
+  /**
+   * Whether this transform's world position is visible to at least one
+   * camera (padded at the viewport edges). Computed when asked and remembered
+   * for the rest of the frame. From an `update` it reflects the previous
+   * frame's cameras and world position. True while no camera has resolved.
+   */
+  isOnScreen(transform: TransformT): boolean {
+    return isTransformOnScreen(transform);
   },
 
   getWorldInto(

@@ -1,20 +1,20 @@
 /**
  * Multi-Camera Test Scene
  *
- * Exercises the on-screen signal (`transform.onScreen`, see
+ * Exercises the on-screen signal (`transform.isOnScreen()`, see
  * `src/component/transform/on-screen.ts`) under a real multi-camera scene —
  * the one case no other test fixture covers,
  * since every other scene has exactly one camera. Two cameras, each with its
  * own viewport, look at two far-apart world regions ("Camera A" / "Camera B").
  * Two entities sit at those two regions ("Entity A" near camera A, "Entity B"
  * near camera B) — each visible to exactly one camera and off-screen for the
- * other, so `onScreen`'s OR-across-cameras semantics can be observed directly:
- * both entities should read `onScreen === true` (each seen by its own camera),
+ * other, so `isOnScreen()`'s OR-across-cameras semantics can be observed directly:
+ * both entities should read `isOnScreen() === true` (each seen by its own camera),
  * even though neither is visible to *both* cameras.
  *
  * "Move Entity A" buttons let it be repositioned live: to camera A's region
- * (visible, onScreen true), to camera B's region (visible to B instead, still
- * true — OR semantics), or far from both (onScreen false).
+ * (visible, isOnScreen() true), to camera B's region (visible to B instead, still
+ * true — OR semantics), or far from both (isOnScreen() false).
  */
 
 const Omosuen = window.Omosuen;
@@ -50,8 +50,8 @@ function status(text) {
 function refreshReadout() {
   if (!entityATransform || !entityBTransform) return;
   status(
-    `Entity A: onScreen = <strong>${entityATransform.onScreen}</strong><br>` +
-    `Entity B: onScreen = <strong>${entityBTransform.onScreen}</strong>`,
+    `Entity A: isOnScreen() = <strong>${entityATransform.isOnScreen()}</strong><br>` +
+    `Entity B: isOnScreen() = <strong>${entityBTransform.isOnScreen()}</strong>`,
   );
 }
 
@@ -63,7 +63,7 @@ Omosuen.registerHtmlConstructor('multiCameraTest', () => `
       <div class="sidebar-status" style="font-size:12px;line-height:1.5;">
         Two cameras, two viewports, two entities. Entity A starts in camera
         A's region (left viewport); Entity B stays in camera B's region
-        (right viewport). Move Entity A to see onScreen flip.
+        (right viewport). Move Entity A to see isOnScreen() flip.
       </div>
     </div>
     <div class="sidebar-section">

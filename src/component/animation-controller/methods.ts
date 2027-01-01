@@ -18,6 +18,7 @@ import {
   type PaletteEntry,
 } from '../sprite/palette';
 import type { TransformT } from '../transform';
+import { isTransformOnScreen } from '../transform/on-screen';
 import type { AnimationMapT } from '../animation-map/data';
 import type { MessengerT } from '../messenger/data';
 import { MethodRegistry } from '../registry';
@@ -187,7 +188,7 @@ export const AnimationController: AnimationControllerMethods = {
     // would save nothing (the O(1) state math was never the cost problem) while
     // making animation state depend on visibility for every consumer.
     const transform = resolveControllerTransform(ac);
-    const shouldWriteSprites = !transform || transform.onScreen !== false;
+    const shouldWriteSprites = !transform || isTransformOnScreen(transform);
 
     if (shouldWriteSprites) {
       if (ac._spriteFramesStale) {

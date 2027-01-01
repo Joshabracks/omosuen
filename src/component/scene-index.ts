@@ -1,13 +1,11 @@
 /**
  * Per-frame flat scene index.
  *
- * A single scene-wide walk already runs every frame to refresh the `onScreen`
- * signal (`transform/on-screen.ts`, loop phase 3.6). That walk visits every
- * nexus and scans its `components` array, which is exactly the work any other
- * system needs in order to answer "which sprites exist, and what transform /
- * vision-source sits alongside each one". This module lets that one walk
- * publish its findings as flat parallel arrays so consumers don't each repeat
- * the traversal.
+ * One scene-wide walk (`transform/on-screen.ts`, loop phase 3.6) visits every
+ * nexus and answers "which sprites exist, and what transform / vision-source
+ * sits alongside each one". This module lets that one walk publish its
+ * findings as flat parallel arrays so consumers don't each repeat the
+ * traversal. The walk runs only while the index has a reader.
  *
  * Fog-of-war was the motivating consumer: it used to run three separate
  * recursive `getComponentsByType` walks plus two `getComponentByType` lookups

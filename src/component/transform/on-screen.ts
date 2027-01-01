@@ -1,17 +1,19 @@
 /**
  * On-screen signal.
  *
- * Refreshes every transform's `onScreen` flag in a single top-down pass over
- * the nexus tree, run once per frame right after `updateWorldTransforms` (see
- * loop/manager) so every `worldPosition` — including every camera's own — is
- * already fresh. `onScreen` answers "is this world position visible to AT
- * LEAST ONE camera this frame" (an OR across cameras), not "is this visible
- * to a specific camera" -- a second pass is needed (rather than folding this
- * into `updateWorldTransforms` itself) because testing a subtree against a
- * camera requires that camera's own `worldPosition` already resolved too, and
- * `updateWorldTransforms`'s single top-down walk gives no ordering guarantee
- * between camera and entity nexuses. This is deliberately not reused by the
- * render path, which needs exact per-camera precision instead.
+ * Answers "is this world position visible to AT LEAST ONE camera" (an OR
+ * across cameras), not "is this visible to a specific camera". It is asked,
+ * not maintained: `transform.isOnScreen()` (`isTransformOnScreen` here) tests
+ * one transform when called and remembers the answer until the cameras are
+ * next resolved, so the cost follows the number of callers, not the number
+ * of nexuses in the scene.
+ *
+ * `updateOnScreenFlags` runs once per frame right after
+ * `updateWorldTransforms` (see loop/manager), so every `worldPosition` --
+ * including every camera's own -- is already fresh. It resolves the cameras
+ * the tests are made against, and walks the tree only to fill the shared
+ * scene index, and only while that has a reader. This is deliberately not
+ * reused by the render path, which needs exact per-camera precision instead.
  *
  * Reuses the axonometric projection math already built for click/hover
  * picking (camera/screen-pick) rather than inventing new geometry.
@@ -118,28 +120,36 @@ export function primaryCameraPosition(): {
   return activeCameraCount > 0 ? firstCameraPosition : null;
 }
 
-function testOnScreen(t: TransformT): void {
-  if (activeCameraCount === 0) {
-    // Fail-open: no camera has resolved yet, so nothing is known to be
-    // off-screen -- don't spuriously flip this false.
-    t.onScreen = true;
-    return;
-  }
+/**
+ * Counts camera resolutions (one per frame). An answer remembered on a
+ * transform is good for the resolution it was computed against.
+ */
+let cameraGeneration = 1;
+
+type StampedTransform = TransformT & {
+  /** `cameraGeneration` the remembered answer belongs to. */
+  _onScreenAt?: number;
+  _onScreenValue?: boolean;
+};
+
+/**
+ * Whether a transform's world position is visible to at least one camera.
+ * Takes the transform in either form (raw or Proxy).
+ *
+ * Judged against the cameras as resolved by the last `updateOnScreenFlags`
+ * and the transform's `worldPosition` as last computed -- so from a
+ * component's `update` both are the previous frame's, which the edge padding
+ * more than covers. Computed on the first call and remembered until the
+ * cameras are next resolved. Fails open (true) while no camera has resolved.
+ */
+export function isTransformOnScreen(transform: TransformT): boolean {
+  const t = rawOf(transform) as StampedTransform;
+  if (t._onScreenAt === cameraGeneration) return t._onScreenValue === true;
   const p = t.worldPosition;
-  for (let i = 0; i < activeCameraCount; i++) {
-    const params = camParams[i];
-    worldToScreen(params, p.x, p.y, p.z, screenPoint);
-    if (
-      screenPoint.x >= -EDGE_PAD_PX &&
-      screenPoint.x <= params.viewportWidth + EDGE_PAD_PX &&
-      screenPoint.y >= -EDGE_PAD_PX &&
-      screenPoint.y <= params.viewportHeight + EDGE_PAD_PX
-    ) {
-      t.onScreen = true;
-      return; // OR semantics: first passing camera wins, no need to test the rest.
-    }
-  }
-  t.onScreen = false;
+  const value = isWorldPointOnScreen(p.x, p.y, p.z);
+  t._onScreenAt = cameraGeneration;
+  t._onScreenValue = value;
+  return value;
 }
 
 /**
@@ -174,45 +184,41 @@ export function isWorldPointOnScreen(
 }
 
 /**
- * `raw` is the raw nexus. Everything the walk needs about it -- its first
- * transform, its child nexuses, what it has for the scene index -- comes from
- * its cached structure record (`nexus/structure.ts`), so nothing here scans
- * `components` or reads through a Proxy. No TRS to compose, unlike
- * world.ts's propagate(): worldPosition is already fresh from
- * updateWorldTransforms, this pass only reads it.
- *
- * The same visit publishes this nexus's sprites/vision-sources/cell-maps into
- * the shared scene index (see scene-index.ts): consumers that would otherwise
- * each run their own recursive `getComponentsByType` get the result of this
- * one walk instead.
+ * Publishes every nexus's sprites/vision-sources/cell-maps into the shared
+ * scene index (see scene-index.ts): consumers that would otherwise each run
+ * their own recursive `getComponentsByType` get the result of this one walk
+ * instead. `raw` is the raw nexus; what it holds comes from its cached
+ * structure record (`nexus/structure.ts`), so nothing here scans
+ * `components` or reads through a Proxy.
  */
-function walkOnScreen(raw: NexusT, index: boolean): void {
+function walkSceneIndex(raw: NexusT): void {
   const structure = structureOf(raw);
 
   if (
-    index &&
-    (structure.sprites !== null ||
-      structure.visionSources !== null ||
-      structure.visibilityVolumes !== null ||
-      structure.cellMaps !== null)
+    structure.sprites !== null ||
+    structure.visionSources !== null ||
+    structure.visibilityVolumes !== null ||
+    structure.cellMaps !== null
   ) {
     indexNexusComponents(structure);
   }
 
-  if (structure.transform !== null) testOnScreen(structure.transform);
-
   const children = structure.nexuses;
   for (let i = 0; i < children.length; i++) {
-    walkOnScreen(children[i], index);
+    walkSceneIndex(children[i]);
   }
 }
 
 export function updateOnScreenFlags(root: NexusT): void {
   resolveActiveCameras(root);
+  // Every remembered `isTransformOnScreen` answer is now out of date.
+  cameraGeneration++;
+
   // The scene index is filled only while something reads it (fog-of-war);
-  // otherwise its counts are left at zero and no sprite is visited.
-  const index = isSceneIndexWanted();
+  // otherwise its counts are left at zero and the tree is not walked at all.
   beginSceneIndex();
-  walkOnScreen(rawOf(root), index);
-  if (index) endSceneIndex();
+  if (isSceneIndexWanted()) {
+    walkSceneIndex(rawOf(root));
+    endSceneIndex();
+  }
 }

@@ -120,9 +120,9 @@ export function sameComponent(
 /**
  * Bubble-up ancestry check: is `candidate` a descendant of `n`? Walks
  * `candidate.parent` up to the root (or until it hits `n`) using the
- * existing parent links -- no additional bookkeeping, since reparenting
- * isn't a real operation in this engine (confirmed: `component.parent` is
- * set exactly once, inside `Nexus.addComponent`, nowhere else).
+ * existing parent links -- no additional bookkeeping: `component.parent` is
+ * written only inside `Nexus.addComponent`, which keeps it current when a
+ * component is moved to another nexus.
  */
 export function isWithinSubtree(
   candidate: ComponentData,

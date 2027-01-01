@@ -90,9 +90,8 @@ export interface AnimationControllerT
   /**
    * Transient cache of the sibling transform consulted for the on-screen
    * write-gate. `undefined` = not yet resolved; `null` = resolved, no sibling
-   * transform found. Resolved once and never invalidated post-construction
-   * (reparenting isn't a real, exercised operation in this engine). Never
-   * serialized.
+   * transform found. Resolved once; `Nexus.addComponent` resets it when a
+   * move could change the answer. Never serialized.
    */
   _transformRef?: TransformT | null;
 

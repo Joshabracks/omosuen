@@ -3,7 +3,10 @@ import {
   ComponentMethods,
   ComponentUnique,
   bubbleUpdateWorkTrue,
+  recomputeAndBubbleUpdateWork,
+  rawOf,
 } from '../types';
+import type { AnimationControllerT } from '../animation-controller/data';
 import { unregisterMethod, disposeComponent } from '../registry';
 import { bumpRenderableVersion, RenderableType } from '../renderable-version';
 import {
@@ -43,6 +46,76 @@ function bumpSubtreeRenderables(n: NexusT): void {
         seen.add(c.type);
         bumpRenderableVersion(c.type as RenderableType);
         if (seen.size === RENDERABLE_TYPES.size) return;
+      }
+    }
+  }
+}
+
+/**
+ * Drops what an animation-controller resolved from its place in the tree (its
+ * sibling transform, its layer sprites, the messenger its cues go through), so
+ * each is resolved again on next use.
+ */
+function resetControllerTreeCaches(c: ComponentData): void {
+  const controller = rawOf(c) as AnimationControllerT;
+  controller._transformRef = undefined;
+  controller._layerSprites = undefined;
+  controller._cueMessenger = undefined;
+}
+
+/** `resetControllerTreeCaches` for every animation-controller under `n`. */
+function resetSubtreeControllerCaches(n: NexusT): void {
+  const stack: NexusT[] = [n];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    for (const c of cur.components) {
+      if (c.type === 'nexus') {
+        stack.push(c as unknown as NexusT);
+      } else if (c.type === 'animation-controller') {
+        resetControllerTreeCaches(c);
+      }
+    }
+  }
+}
+
+/**
+ * Takes `component` out of the nexus it is currently in, without disposing
+ * it, so `addComponent` can attach it somewhere else. Without this a
+ * re-added component stayed in its old parent's `components` as well, and was
+ * updated and collected from both places.
+ *
+ * `parent` is cleared so the uniqueness search in `addComponent` (which can
+ * answer from the lookup registry by walking `parent` links) does not find
+ * the component at its old place and dispose it.
+ */
+function detachFromParent(component: ComponentData): void {
+  const oldParent = component.parent;
+  component.parent = null;
+  if (!oldParent || oldParent.type !== 'nexus') return;
+
+  const old = oldParent as unknown as NexusT;
+  // The array holds whatever reference was added (normally the Proxy) while
+  // `component` may be either form, so compare the raw objects.
+  const raw = rawOf(component);
+  old.components = old.components.filter((c) => rawOf(c) !== raw);
+
+  // The old ancestors may have just lost their only update work.
+  if (component._hasUpdateWork !== false) {
+    recomputeAndBubbleUpdateWork(old);
+  }
+
+  // Controllers cache what they found around them. One inside a moved nexus
+  // can have resolved a messenger above the old place; one left behind can
+  // have resolved the transform or sprite that is leaving.
+  if (component.type === 'nexus') {
+    resetSubtreeControllerCaches(component as unknown as NexusT);
+  } else {
+    if (component.type === 'animation-controller') {
+      resetControllerTreeCaches(component);
+    }
+    for (const sibling of old.components) {
+      if (sibling.type === 'animation-controller') {
+        resetControllerTreeCaches(sibling);
       }
     }
   }
@@ -105,6 +178,28 @@ export const Nexus: NexusMethods = {
     component: ComponentData,
     registerByName?: boolean,
   ) => {
+    // A nexus placed inside itself or one of its own descendants would make
+    // every tree walk loop forever.
+    if (
+      component.type === 'nexus' &&
+      (sameComponent(component, n) || isWithinSubtree(n, component))
+    ) {
+      console.error(
+        `[nexus] cannot add nexus '${component.name}' to '${n.name}': it would become its own descendant`,
+      );
+      return;
+    }
+
+    // Adding a component that already has a parent MOVES it: it leaves the
+    // old nexus first, so it is never in two `components` arrays at once.
+    if (component.parent) {
+      if (sameComponent(component.parent, n)) {
+        const raw = rawOf(component);
+        if (n.components.some((c) => rawOf(c) === raw)) return;
+      }
+      detachFromParent(component);
+    }
+
     if (component.unique === ComponentUnique.LOCAL) {
       // LOCAL: Dispose existing components of same type in THIS Nexus only
       const existing = n.components.filter((c) => c.type === component.type);

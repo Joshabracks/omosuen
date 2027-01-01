@@ -288,7 +288,7 @@ export function bubbleUpdateWorkTrue(component: ComponentData): void {
  * only safely be blindly forced upward when work is being ADDED -- see
  * `bubbleUpdateWorkTrue`).
  */
-function recomputeAndBubbleUpdateWork(component: ComponentData): void {
+export function recomputeAndBubbleUpdateWork(component: ComponentData): void {
   let current: ComponentData | null = component;
   while (current) {
     const next = computeAggregateUpdateWork(current);

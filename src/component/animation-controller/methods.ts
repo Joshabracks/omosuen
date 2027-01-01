@@ -747,9 +747,9 @@ function layerSpritesFor(controller: AnimationControllerT): (SpriteT | null)[] {
 
 /**
  * Resolves the sibling transform consulted for the on-screen write-gate,
- * caching the result on first use (`_transformRef`) -- never re-resolved
- * afterward, since reparenting isn't a real, exercised operation in this
- * engine (04a-component-lookup-registries.md's confirmed finding). `null`
+ * caching the result on first use (`_transformRef`). `Nexus.addComponent`
+ * resets the cache when it moves a component whose move could change the
+ * answer; nothing else re-resolves it. `null`
  * (no parent, or no sibling transform found) is cached just as much as a
  * found transform, so a controller with no transform doesn't pay the lookup
  * cost every frame either.

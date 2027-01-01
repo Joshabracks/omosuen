@@ -74,7 +74,11 @@ export function drainTransformQueue(each: (raw: NexusT) => void): void {
     raw._transformQueued = false;
     if (raw._disposed !== true) each(raw);
   }
-  queue.splice(0, count);
+  // Not `splice`, which returns a new array of what it removed: with moving
+  // static transforms this runs every frame.
+  const left = queue.length - count;
+  for (let i = 0; i < left; i++) queue[i] = queue[count + i];
+  queue.length = left;
 }
 
 /**

@@ -158,6 +158,13 @@ const CELL_EXPLORED_DIRTY_CAP = 2048;
  */
 const EXPLORED_DIRTY_TAIL_SCAN = 32;
 
+/**
+ * `worldToLocal` result for the explored-cell read and write, which the
+ * explored sweep calls once per cell in a vision source's reach. Valid only
+ * until the next call that uses it.
+ */
+const exploredLocalScratch = { x: 0, y: 0, z: 0 };
+
 /** `mergeChunk` combiner for explored state: once explored, always explored. */
 function mergeExplored(existing: number, incoming: number): number {
   return existing !== 0 || incoming !== 0 ? 1 : 0;
@@ -791,7 +798,12 @@ export const CellMap: CellMapMethods = {
     worldZ: number,
   ): void => {
     assertFiniteCoordinates(worldX, worldY, worldZ);
-    const local = component.window.worldToLocal(worldX, worldY, worldZ);
+    const local = component.window.worldToLocal(
+      worldX,
+      worldY,
+      worldZ,
+      exploredLocalScratch,
+    );
     // Idempotent no-op once already explored -- avoids flooding the dirty
     // log on repeated per-frame vision updates over already-explored ground.
     // Callers do this check themselves too (see `sweepExploredCells`), so the
@@ -855,7 +867,12 @@ export const CellMap: CellMapMethods = {
     worldZ: number,
   ): boolean => {
     assertFiniteCoordinates(worldX, worldY, worldZ);
-    const local = component.window.worldToLocal(worldX, worldY, worldZ);
+    const local = component.window.worldToLocal(
+      worldX,
+      worldY,
+      worldZ,
+      exploredLocalScratch,
+    );
     return cmExploredChannel!.get(worldX, worldY, worldZ, local) === 1;
   },
 

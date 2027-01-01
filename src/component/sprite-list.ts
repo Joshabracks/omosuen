@@ -60,11 +60,18 @@ export interface SpriteList {
   /** The raw root nexus the list belongs to. */
   root: NexusT;
   groups: SpriteGroup[];
-  /** Flat arrays, parallel. REPLACED (never edited) when the list changes. */
+  /**
+   * Flat arrays, parallel. The SAME four arrays for the life of the list,
+   * rewritten in place when the list changes: a game that spawns or toggles
+   * sprites steadily changes the list every frame, and four new scene-sized
+   * arrays a frame was megabytes of garbage a second.
+   */
   sprites: SpriteT[];
   rawSprites: SpriteT[];
   transforms: (TransformT | null)[];
   selfLit: boolean[];
+  /** Goes up each time the flat arrays are rewritten: the change signal. */
+  version: number;
   /** A group changed since the flat arrays were built. */
   stale: boolean;
 }
@@ -135,11 +142,12 @@ function rootOf(raw: RawNexus): RawNexus {
 function readGroup(group: SpriteGroup): boolean {
   const structure = structureOf(group.nexus);
   const all = structure.sprites;
+  const allRaw = structure.rawSprites;
   group.sprites.length = 0;
   group.rawSprites.length = 0;
   group.transform = structure.transform;
   group.selfLit = structure.visionSources !== null;
-  if (all === null) return false;
+  if (all === null || allRaw === null) return false;
 
   // Visible sprites in `components` order, then by `renderOrder`. Most
   // entities are already in order; checked first because the sort allocates.
@@ -147,7 +155,7 @@ function readGroup(group: SpriteGroup): boolean {
   const raws = group.rawSprites;
   let ordered = true;
   for (let i = 0; i < all.length; i++) {
-    const raw = rawOf(all[i]);
+    const raw = allRaw[i];
     if (raw.visible === false) continue;
     if (
       raws.length > 0 &&
@@ -236,16 +244,22 @@ function applyDirty(): void {
     if (!readGroup(group)) dropGroup(group);
     list.stale = true;
   }
-  dirty.splice(0, count);
+  // Drop the ones just read, keeping any marked meanwhile. Not `splice`,
+  // which returns a new array of what it removed: this runs every frame a
+  // sprite changes.
+  const left = dirty.length - count;
+  for (let i = 0; i < left; i++) dirty[i] = dirty[count + i];
+  dirty.length = left;
 }
 
 function flatten(list: SpriteList): void {
   const groups = list.groups;
-  const sprites: SpriteT[] = [];
-  const rawSprites: SpriteT[] = [];
-  const transforms: (TransformT | null)[] = [];
-  const selfLit: boolean[] = [];
+  const sprites = list.sprites;
+  const rawSprites = list.rawSprites;
+  const transforms = list.transforms;
+  const selfLit = list.selfLit;
   let kept = 0;
+  let n = 0;
   for (let g = 0; g < groups.length; g++) {
     const group = groups[g];
     if (group.dead) continue;
@@ -253,17 +267,19 @@ function flatten(list: SpriteList): void {
     const from = group.sprites;
     const raws = group.rawSprites;
     for (let i = 0; i < from.length; i++) {
-      sprites.push(from[i]);
-      rawSprites.push(raws[i]);
-      transforms.push(group.transform);
-      selfLit.push(group.selfLit);
+      sprites[n] = from[i];
+      rawSprites[n] = raws[i];
+      transforms[n] = group.transform;
+      selfLit[n] = group.selfLit;
+      n++;
     }
   }
   groups.length = kept;
-  list.sprites = sprites;
-  list.rawSprites = rawSprites;
-  list.transforms = transforms;
-  list.selfLit = selfLit;
+  sprites.length = n;
+  rawSprites.length = n;
+  transforms.length = n;
+  selfLit.length = n;
+  list.version++;
   list.stale = false;
 }
 
@@ -271,10 +287,10 @@ function flatten(list: SpriteList): void {
  * The up-to-date sprite list of the scene whose root is `root` (either
  * form). `root` must be a true root: a nexus with no parent.
  *
- * The flat arrays are shared with every caller and are replaced, never
- * edited, when something changes -- so comparing `list.sprites` with the one
- * seen last frame tells whether anything did. Read them; do not keep or
- * mutate them.
+ * The flat arrays are shared with every caller and are rewritten in place
+ * by this call when something changed (`list.version` then goes up). Read
+ * them before the next call; do not mutate them, and do not keep a copy of
+ * the reference expecting a snapshot.
  */
 export function spriteListOf(root: NexusT): SpriteList {
   const raw = rawOf(root) as RawNexus;
@@ -287,6 +303,7 @@ export function spriteListOf(root: NexusT): SpriteList {
       rawSprites: [],
       transforms: [],
       selfLit: [],
+      version: 0,
       stale: true,
     };
     // Marks made so far belong to other lists, or name nexuses the build

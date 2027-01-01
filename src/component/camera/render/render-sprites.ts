@@ -160,8 +160,10 @@ let sortDepths = new Float64Array(256);
 let sortIndex = new Uint32Array(256);
 
 // Depths of the candidates that must be sorted, for finding opaque candidates
-// at exactly the same depth. Cleared every pass.
-const sortedDepthSet = new Set<number>();
+// at exactly the same depth. A typed array that is sorted and searched, not a
+// `Set`: a fractional number stored in a Set is boxed, so a Set filled every
+// pass was one small allocation per sorted sprite per frame.
+let tieDepths = new Float64Array(256);
 
 const clearDepthScratch = new Float32Array([1]);
 
@@ -1018,20 +1020,38 @@ export function renderSprites(
   // layers of one entity together when only some of them are translucent, and
   // what keeps a live sprite over the phantom it is standing on.
   if (sortedSprites > 0 && sortedSprites < spriteCandidates) {
-    sortedDepthSet.clear();
-    for (let i = 0; i < spriteCandidates; i++) {
-      if (drawFlags[i] & CANDIDATE_SORTED) sortedDepthSet.add(drawDepths[i]);
+    if (tieDepths.length < sortedSprites) {
+      let size = tieDepths.length;
+      while (size < sortedSprites) size *= 2;
+      tieDepths = new Float64Array(size);
     }
+    let tieCount = 0;
     for (let i = 0; i < spriteCandidates; i++) {
-      if (
-        !(drawFlags[i] & CANDIDATE_SORTED) &&
-        sortedDepthSet.has(drawDepths[i])
-      ) {
-        drawFlags[i] |= CANDIDATE_SORTED;
-        sortedSprites++;
+      if (drawFlags[i] & CANDIDATE_SORTED)
+        tieDepths[tieCount++] = drawDepths[i];
+    }
+    // Module scratch, valid until the next `sortDrawOrder` (the draw sequence
+    // below); this block is done with it by then.
+    const tieOrder = sortDrawOrder(tieDepths, tieCount);
+    for (let i = 0; i < spriteCandidates; i++) {
+      if (drawFlags[i] & CANDIDATE_SORTED) continue;
+      const depth = drawDepths[i];
+      let lo = 0;
+      let hi = tieCount - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        const at = tieDepths[tieOrder[mid]];
+        if (at < depth) {
+          lo = mid + 1;
+        } else if (at > depth) {
+          hi = mid - 1;
+        } else {
+          drawFlags[i] |= CANDIDATE_SORTED;
+          sortedSprites++;
+          break;
+        }
       }
     }
-    sortedDepthSet.clear();
   }
 
   // The draw sequence. Opaque sprites first, in list order and unsorted: the

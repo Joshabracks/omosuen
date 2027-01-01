@@ -367,6 +367,14 @@ export interface FogSweepIndex {
   nexuses: NexusT[];
   transforms: TransformT[];
   sprites: SpriteT[];
+  /**
+   * `sprites` / `transforms` as raw objects. The per-sprite loops read these:
+   * a read through a component Proxy allocates, and these loops visit every
+   * sprite in the scene every frame. The Proxy arrays are for what is handed
+   * on to other code.
+   */
+  rawSprites: SpriteT[];
+  rawTransforms: TransformT[];
   selfLit: boolean[];
 }
 
@@ -438,7 +446,9 @@ export function computeFogVisibility(
   const localCellZ = pos.z / cellSize.z - windowOriginLocalCell.z;
 
   let best = 0;
-  for (const source of sources) {
+  // Indexed, not `for...of`: this runs per sprite per frame.
+  for (let s = 0; s < sources.length; s++) {
+    const source = sources[s];
     // A visibility-volume: no raycast, no radial term -- see `boxVisibility`.
     // Mirrors the shader's `boxVisibility` branch in computeVisibility.
     if (source.half) {
@@ -534,7 +544,8 @@ export function isVisibleFrom(
   const localCellY = pos.y / cellSize.y - windowOriginLocalCell.y;
   const localCellZ = pos.z / cellSize.z - windowOriginLocalCell.z;
 
-  for (const source of sources) {
+  for (let s = 0; s < sources.length; s++) {
+    const source = sources[s];
     if (source.half) {
       if (boxAt(pos, source, cellSize) > 0) return true;
       continue;
@@ -607,10 +618,13 @@ export function sweepFogOfWar(
    */
   grid: ShapeGrid | null = null,
 ): void {
-  const { nexuses, transforms, sprites, selfLit } = index;
+  const { nexuses, transforms, sprites, rawSprites, rawTransforms, selfLit } =
+    index;
 
   for (let i = 0; i < index.count; i++) {
-    const sprite = sprites[i];
+    // Raw: see `FogSweepIndex.rawSprites`. `_fowStatus` has no write side
+    // effect, so it is written on the raw object too.
+    const sprite = rawSprites[i];
     // The index is built during the previous frame's on-screen pass, so an
     // entry can name a sprite disposed since. Skipping it also keeps a
     // phantom from being spawned for something that no longer exists.
@@ -629,7 +643,7 @@ export function sweepFogOfWar(
     // then fade back in as the source retreated -- or stall for good at
     // whatever fraction the source stopped at.
     if (status === 'phantom') {
-      const p = transforms[i].worldPosition;
+      const p = rawTransforms[i].worldPosition;
       if (
         computeFogVisibility(
           p,
@@ -666,7 +680,7 @@ export function sweepFogOfWar(
     // scene-index walk rather than by a per-sprite `getComponentByType`.
     if (selfLit[i]) continue;
 
-    const transform = transforms[i];
+    const transform = rawTransforms[i];
     const vis = computeFogVisibility(
       transform.worldPosition,
       nearShapes(grid, sources, transform.worldPosition),
@@ -714,7 +728,7 @@ export function sweepFogOfWar(
     // is async and lands a frame or more later.
     if (status === 'visible') {
       sprite._fowStatus = 'obscuring';
-      newlyObscured.push({ sprite, transform });
+      newlyObscured.push({ sprite: sprites[i], transform: transforms[i] });
     }
   }
 }

@@ -490,8 +490,9 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   or `renderOrder`), `noteSpriteSubtreeChanged` (a nexus attached or disposed) or
   `noteSpriteSubtreeDetached` (a nexus moved or removed). **A new way to change any of those
   must call one of them**, or the draw list goes stale with no error. The flat arrays are
-  shared by every camera and **replaced, never edited**, so array identity is the change
-  signal. Order rules the draw path depends on: a nexus's sprites are adjacent and in
+  shared by every camera and are the **same four arrays for the life of the list, rewritten
+  in place** when it changes (`list.version` is the change signal); replacing them on every
+  change was megabytes of garbage a second in a game that spawns or toggles sprites steadily. Order rules the draw path depends on: a nexus's sprites are adjacent and in
   `renderOrder` (ties in `components` order); a group's place is **the order in which its
   nexus first got a sprite in the live tree** (tree order for a list built over an existing
   scene); a nexus that is detached and attached again, even within one frame, is a new
@@ -499,6 +500,23 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   entities at exactly equal depth, list order decides and nothing game-facing overrides it
   (`renderOrder` only orders the sprites of one nexus). A camera whose scene root is itself
   nested under another nexus still uses the old walk (`collectVisibleSprites`).
+- **Per-frame engine code must not allocate, and a read through a component Proxy allocates.**
+  Measured in a real game with V8's allocation sampler: a hot loop that reads fields off
+  Proxy components (`sprite._fowStatus`, `cellMap.chunkSize`, `camera.glResources`) produces
+  steady garbage from the `get` trap, tens of megabytes a second at a few thousand sprites.
+  So a loop that runs per sprite, per chunk or per cell reads **raw** objects: resolve them
+  once outside the loop (`rawOf`), or take them from a structure that already holds them
+  (`structureOf(...).rawSprites` / `.transform`, `sceneIndex.rawSprites` / `.rawTransforms`,
+  the sprite list's `rawSprites`). Hand a Proxy on only to code that calls methods or needs
+  a write side effect. The other repeat offenders, all found the same way: an object or
+  array literal as a return value on a per-cell path (`worldToLocal` takes an `out` scratch
+  for this), `for (const [k, v] of map)`, `array.splice(0, n)` to empty a queue (it returns
+  a new array), a `Set` or `Map` holding fractional numbers (each one is boxed), and spread
+  arguments (`f(...arr)`) in a function too large to be optimized. Module-level scratch
+  objects and typed arrays grown to a high-water mark are the house style. To check, attach
+  the sampling heap profiler (CDP `HeapProfiler.startSampling` with
+  `includeObjectsCollectedByMinorGC`) to a running game and read the top allocating
+  functions; `performance.memory` growth per second is a quick before-and-after.
 - **`nexus.removeComponent(component)` detaches without disposing.** The component (a nexus
   takes its subtree) keeps its state and stops taking part: no update, no world transform, no
   rendering, and tree queries no longer find it. `addComponent` puts it back anywhere. It is

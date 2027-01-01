@@ -3,7 +3,7 @@ import { VisionSourceT } from '../../vision-source';
 import { VisibilityVolumeT } from '../../visibility-volume';
 import { NexusT } from '../../nexus';
 import { TransformT } from '../../transform';
-import { castTo } from '../../types';
+import { castTo, rawOf } from '../../types';
 import { markExploredCells, markVolumeExploredCells } from './explored-cells';
 import type { ExploredWindow } from './explored-cells';
 import type { ResolvedSource } from '../../fog-of-war/sweep';
@@ -186,10 +186,13 @@ export function sweepExploredCells(
   const count = resolveSources(visionSources, volumes, originCell, cellSize);
   if (count === 0) return;
 
+  // The raw cell-map: these run once per cell in a source's reach, and each
+  // field read through the component Proxy would allocate.
+  const rawCellMap = rawOf(cellMap);
   const isExplored = (x: number, y: number, z: number): boolean =>
-    CellMap.isCellExplored(cellMap, x, y, z);
+    CellMap.isCellExplored(rawCellMap, x, y, z);
   const mark = (x: number, y: number, z: number): void =>
-    CellMap.setCellExplored(cellMap, x, y, z);
+    CellMap.setCellExplored(rawCellMap, x, y, z);
 
   // ── Volumes ──────────────────────────────────────────────────────────────
   for (let i = 0; i < resolvedVolumes.length; i++) {

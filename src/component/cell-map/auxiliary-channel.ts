@@ -591,11 +591,10 @@ export class AuxiliaryChannel {
     if (!o || !this.toroidal) return { x: 0, y: 0, z: 0 };
     const { x: csx, y: csy, z: csz } = this.chunkSize;
     const d = this.currentCellDims;
-    const w = (v: number, n: number): number => (n > 0 ? ((v % n) + n) % n : 0);
     return {
-      x: w(o.cx * csx, d.x),
-      y: w(o.cy * csy, d.y),
-      z: w(o.cz * csz, d.z),
+      x: wrapMod(o.cx * csx, d.x),
+      y: wrapMod(o.cy * csy, d.y),
+      z: wrapMod(o.cz * csz, d.z),
     };
   }
 
@@ -623,11 +622,26 @@ export class AuxiliaryChannel {
 
   /** Buffer offset for a window-local cell coordinate under the current wrap. */
   private slot(local: { x: number; y: number; z: number }): number {
-    const { x: dimX, y: dimY, z: dimZ } = this.currentCellDims;
-    const wrap = this.currentWrap();
-    const sx = (local.x + wrap.x) % dimX;
-    const sy = (local.y + wrap.y) % dimY;
-    const sz = (local.z + wrap.z) % dimZ;
+    // `currentWrap` worked out inline: this is the per-cell read and write
+    // path (the explored sweep calls it for every cell in a vision source's
+    // reach), and `currentWrap` returns a new object each call.
+    const d = this.currentCellDims;
+    const dimX = d.x;
+    const dimY = d.y;
+    const dimZ = d.z;
+    let wrapX = 0;
+    let wrapY = 0;
+    let wrapZ = 0;
+    const o = this.currentOrigin;
+    if (o && this.toroidal) {
+      const cs = this.chunkSize;
+      wrapX = wrapMod(o.cx * cs.x, dimX);
+      wrapY = wrapMod(o.cy * cs.y, dimY);
+      wrapZ = wrapMod(o.cz * cs.z, dimZ);
+    }
+    const sx = (local.x + wrapX) % dimX;
+    const sy = (local.y + wrapY) % dimY;
+    const sz = (local.z + wrapZ) % dimZ;
     return sz * dimY * dimX + sy * dimX + sx;
   }
 

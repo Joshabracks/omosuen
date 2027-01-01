@@ -305,8 +305,10 @@ export function isPhantomCoveredBySprite(phantomNexusId: number): boolean {
 function advanceFogTimers(index: FogSweepIndex, deltaTimeMs: number): void {
   const step = fogFadeStep(deltaTimeMs);
 
+  const rawSprites = index.rawSprites;
   for (let i = 0; i < index.count; i++) {
-    const sprite = index.sprites[i];
+    // Raw: a Proxy read allocates (see `FogSweepIndex.rawSprites`).
+    const sprite = rawSprites[i];
     const spriteId = sprite.id;
     if (spriteId === undefined || sprite._disposed === true) continue;
     const status = sprite._fowStatus;
@@ -328,8 +330,13 @@ function advanceFogTimers(index: FogSweepIndex, deltaTimeMs: number): void {
   // A phantom nobody is standing over dissolves on its own clock, but only
   // once vision has actually reached the spot -- and never runs backwards
   // afterwards, which is the reversal this replaced.
-  for (const [phantomId, entry] of livePhantoms) {
-    if (entry.nexus._disposed === true) continue;
+  // The per-phantom loops here iterate `values()` and read the phantom's raw
+  // nexus: destructuring `[id, entry]` allocates a pair per phantom, and a
+  // Proxy read allocates too. Both run every frame.
+  for (const entry of livePhantoms.values()) {
+    const nexus = rawOf(entry.nexus);
+    const phantomId = nexus.id;
+    if (nexus._disposed === true || phantomId === undefined) continue;
     if (coveredPhantoms.has(phantomId)) continue;
     if (entry.dissolve <= 0 && !dissolvingPhantoms.has(phantomId)) continue;
     entry.dissolve = advanceFade(entry.dissolve, step);
@@ -348,12 +355,17 @@ const dissolvingPhantoms = new Set<number>();
 function disposeFadedPhantoms(): void {
   if (livePhantoms.size === 0) return;
   let faded: number[] | null = null;
-  for (const [phantomId, entry] of livePhantoms) {
+  for (const entry of livePhantoms.values()) {
+    // Raw reads, and `values()` rather than `[id, entry]` pairs: see
+    // `advanceFogTimers`. A phantom's key is its nexus id.
+    const nexus = rawOf(entry.nexus);
+    const phantomId = nexus.id;
+    if (phantomId === undefined) continue;
     // Torn down by something other than us (scene teardown, an external
     // markForDisposal). Reap the bookkeeping here rather than leaving the entry
     // to sit in the map forever -- it is no longer `spawnPhantom`'s job to
     // notice, now that a live phantom never blocks a spawn.
-    if (entry.nexus._disposed === true) {
+    if (nexus._disposed === true) {
       (faded ??= []).push(phantomId);
       continue;
     }
@@ -361,7 +373,10 @@ function disposeFadedPhantoms(): void {
     // it is, so a "last seen here" stand-in for it is simply wrong. Dropped at
     // once rather than dissolved: there is nothing to cross-fade with, and
     // waiting for vision to reach the spot could leave it standing forever.
-    if (entry.ownerSprite?.ignoreFog === true) {
+    if (
+      entry.ownerSprite !== null &&
+      rawOf(entry.ownerSprite).ignoreFog === true
+    ) {
       (faded ??= []).push(phantomId);
       continue;
     }
@@ -394,12 +409,14 @@ function disposeFadedPhantoms(): void {
 function refreshCoveredPhantoms(): void {
   coveredPhantoms.clear();
   if (livePhantoms.size === 0) return;
-  for (const [phantomId, entry] of livePhantoms) {
-    if (entry.nexus._disposed === true) continue;
+  for (const entry of livePhantoms.values()) {
+    const nexus = rawOf(entry.nexus);
+    const phantomId = nexus.id;
+    if (nexus._disposed === true || phantomId === undefined) continue;
     if (
       phantomSupersededBySprite(
-        entry.ownerSprite,
-        entry.ownerTransform,
+        entry.ownerSprite ? rawOf(entry.ownerSprite) : null,
+        entry.ownerTransform ? rawOf(entry.ownerTransform) : null,
         entry.spawnPos,
       )
     ) {
@@ -421,14 +438,24 @@ function forgetPhantom(phantomId: number): void {
  * most `MAX_PHANTOMS_PER_SPRITE` memories and this runs only on the
  * `visible -> obscured` edge, not per frame.
  */
-function phantomsForSprite(spriteId: number): LivePhantom[] {
-  const found: LivePhantom[] = [];
-  for (const [phantomId, entry] of livePhantoms) {
-    if (entry.nexus._disposed === true) continue;
-    if (phantomOwner.get(phantomId) === spriteId) found.push(entry);
+function phantomsForSprite(spriteId: number): readonly LivePhantom[] {
+  // Most sprites lost from view have no memory standing yet, so nothing is
+  // allocated until one is found.
+  let found: LivePhantom[] | null = null;
+  for (const entry of livePhantoms.values()) {
+    const nexus = rawOf(entry.nexus);
+    if (nexus._disposed === true || nexus.id === undefined) continue;
+    if (phantomOwner.get(nexus.id) === spriteId) (found ??= []).push(entry);
   }
-  found.sort((a, b) => a.seq - b.seq);
+  if (found === null) return noPhantoms;
+  if (found.length > 1) found.sort(bySpawnOrder);
   return found;
+}
+
+const noPhantoms: readonly LivePhantom[] = [];
+
+function bySpawnOrder(a: LivePhantom, b: LivePhantom): number {
+  return a.seq - b.seq;
 }
 
 /**
@@ -1682,7 +1709,9 @@ export const FogOfWar: FogOfWarMethods = {
         if (id !== undefined) justObscured.add(id);
       }
       for (let i = 0; i < index.count; i++) {
-        const s = index.sprites[i];
+        // Raw for the reads (see `FogSweepIndex.rawSprites`); what is queued
+        // for the spawn is the Proxy pair.
+        const s = index.rawSprites[i];
         if (s._disposed === true || s._fowStatus !== 'obscuring') continue;
         const id = s.id;
         if (id === undefined) continue;
@@ -1701,7 +1730,10 @@ export const FogOfWar: FogOfWarMethods = {
           s._fowStatus = 'visible';
           continue;
         }
-        newlyObscured.push({ sprite: s, transform: index.transforms[i] });
+        newlyObscured.push({
+          sprite: index.sprites[i],
+          transform: index.transforms[i],
+        });
       }
 
       // Safe to act on while `mask` is still live: `markForDisposal` only sets

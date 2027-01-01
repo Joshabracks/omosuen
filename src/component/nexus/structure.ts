@@ -65,6 +65,8 @@ export interface NexusStructure {
   speedDials: ComponentData[];
   /** Sprite children (Proxies), or null when there are none. */
   sprites: SpriteT[] | null;
+  /** The same sprites, raw and parallel to `sprites`; null with it. */
+  rawSprites: SpriteT[] | null;
   /** Vision-source children (Proxies), or null when there are none. */
   visionSources: VisionSourceT[] | null;
   /** Visibility-volume children (Proxies), or null when there are none. */
@@ -88,6 +90,7 @@ function build(raw: RawNexus): NexusStructure {
   let updaters: ComponentData[] | null = null;
   let speedDials: ComponentData[] | null = null;
   let sprites: SpriteT[] | null = null;
+  let rawSprites: SpriteT[] | null = null;
   let visionSources: VisionSourceT[] | null = null;
   let visibilityVolumes: VisibilityVolumeT[] | null = null;
   let cellMaps: CellMapT[] | null = null;
@@ -111,6 +114,7 @@ function build(raw: RawNexus): NexusStructure {
         break;
       case 'sprite':
         (sprites ??= []).push(child as unknown as SpriteT);
+        (rawSprites ??= []).push(c as unknown as SpriteT);
         break;
       case 'vision-source':
         (visionSources ??= []).push(child as unknown as VisionSourceT);
@@ -134,6 +138,7 @@ function build(raw: RawNexus): NexusStructure {
     updaters: updaters ?? noComponents,
     speedDials: speedDials ?? noComponents,
     sprites,
+    rawSprites,
     visionSources,
     visibilityVolumes,
     cellMaps,

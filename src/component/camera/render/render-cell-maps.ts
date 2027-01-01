@@ -7,6 +7,7 @@ import { FogOfWarT } from '../../fog-of-war';
 import { NexusT } from '../../nexus';
 import { TextureMapT } from '../../texture-map';
 import { TransformT } from '../../transform';
+import { rawOf } from '../../types';
 import { CameraT } from '../data';
 import {
   setAngleUniform,
@@ -33,6 +34,60 @@ interface ResolvedFrame {
   bounds: [number, number, number, number];
   size: [number, number];
   atlasIndex: number;
+}
+
+/** A `ResolvedFrame` and the inputs it was worked out from. */
+interface CachedFrame extends ResolvedFrame {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  atlasSize: number;
+}
+
+/**
+ * One resolved frame per packed frame, refilled in place when the frame's
+ * place in the atlas changes. The draw loop resolves up to sixteen of these
+ * per material range per chunk per frame, so building a new object and two
+ * arrays each time was megabytes of garbage a second. A result is read within
+ * the same draw and never kept.
+ */
+const resolvedFrames = new WeakMap<object, CachedFrame>();
+
+/** The chunk bounds tested against the render volume; reused per chunk. */
+const chunkMinScratch = { x: 0, y: 0, z: 0 };
+const chunkMaxScratch = { x: 0, y: 0, z: 0 };
+
+/**
+ * Uploads a frame's atlas bounds / pixel size. Written out by index: spreading
+ * the array into the call builds an argument list per call where the draw
+ * loop is not optimized, and it is called a dozen times per material range.
+ */
+function setFrameBounds(
+  gl: WebGL2RenderingContext,
+  location: WebGLUniformLocation | null,
+  frame: ResolvedFrame,
+): void {
+  const b = frame.bounds;
+  gl.uniform4f(location, b[0], b[1], b[2], b[3]);
+}
+
+function setFrameSize(
+  gl: WebGL2RenderingContext,
+  location: WebGLUniformLocation | null,
+  frame: ResolvedFrame,
+): void {
+  gl.uniform2f(location, frame.size[0], frame.size[1]);
+}
+
+/** The raw texture map registered under `key` (a Proxy read allocates). */
+function rawTextureMap(
+  cache: Map<string, TextureMapT>,
+  key: string | undefined,
+): TextureMapT | undefined {
+  if (!key) return undefined;
+  const found = cache.get(key);
+  return found ? rawOf(found) : undefined;
 }
 
 /** Warn-once guard for per-side frames that resolve to a different atlas page. */
@@ -1066,15 +1121,45 @@ export function renderCellMaps(
     if (!textureMap) return null;
     const frame = textureMap.frameIndexMap.get(frameIndex);
     if (!frame) return null;
-    const minU = frame.atlasPosition.x / atlasSize;
-    const minV = frame.atlasPosition.y / atlasSize;
-    const maxU = (frame.atlasPosition.x + frame.size.x) / atlasSize;
-    const maxV = (frame.atlasPosition.y + frame.size.y) / atlasSize;
-    return {
-      bounds: [minU, minV, maxU, maxV],
-      size: [frame.size.x, frame.size.y],
-      atlasIndex: frame.atlasIndex,
-    };
+    const x = frame.atlasPosition.x;
+    const y = frame.atlasPosition.y;
+    const w = frame.size.x;
+    const h = frame.size.y;
+    let cached = resolvedFrames.get(frame);
+    if (cached === undefined) {
+      cached = {
+        bounds: [0, 0, 0, 0],
+        size: [0, 0],
+        atlasIndex: -1,
+        x: NaN,
+        y: NaN,
+        w: NaN,
+        h: NaN,
+        atlasSize: NaN,
+      };
+      resolvedFrames.set(frame, cached);
+    }
+    if (
+      cached.x !== x ||
+      cached.y !== y ||
+      cached.w !== w ||
+      cached.h !== h ||
+      cached.atlasSize !== atlasSize
+    ) {
+      cached.x = x;
+      cached.y = y;
+      cached.w = w;
+      cached.h = h;
+      cached.atlasSize = atlasSize;
+      cached.bounds[0] = x / atlasSize;
+      cached.bounds[1] = y / atlasSize;
+      cached.bounds[2] = (x + w) / atlasSize;
+      cached.bounds[3] = (y + h) / atlasSize;
+      cached.size[0] = w;
+      cached.size[1] = h;
+    }
+    cached.atlasIndex = frame.atlasIndex;
+    return cached;
   };
 
   // Resolve the frame for one triplanar plane: a side override when present,
@@ -1627,6 +1712,14 @@ export function renderCellMaps(
         cellMap.chunkSize,
         cellMap.cellSize,
       );
+      // Read once, not per chunk: `cellMap` and `camera` may be Proxies, and a
+      // read through one allocates.
+      const chunks = cellMap.chunks;
+      const materials = cellMap.materials;
+      const chunkWorldX = cellMap.chunkSize.x * cellMap.cellSize.x;
+      const chunkWorldY = cellMap.chunkSize.y * cellMap.cellSize.y;
+      const chunkWorldZ = cellMap.chunkSize.z * cellMap.cellSize.z;
+      const atlasTextures = camera.glResources.atlasTextures;
       for (let cz = candidateRange.minCz; cz <= candidateRange.maxCz; cz++) {
         const localZ = cz - origin.cz;
         if (localZ < 0 || localZ >= gridDims.z) continue;
@@ -1642,7 +1735,7 @@ export function renderCellMaps(
             if (localX < 0 || localX >= gridDims.x) continue;
             const flatIndex =
               localZ * gridDims.y * gridDims.x + localY * gridDims.x + localX;
-            const chunk = cellMap.chunks[flatIndex];
+            const chunk = chunks[flatIndex];
             if (
               !chunk ||
               chunk.faceCount === 0 ||
@@ -1650,16 +1743,14 @@ export function renderCellMaps(
               !chunk.indices
             )
               continue;
-            const chunkMin = {
-              x: cx * cellMap.chunkSize.x * cellMap.cellSize.x,
-              y: cy * cellMap.chunkSize.y * cellMap.cellSize.y,
-              z: cz * cellMap.chunkSize.z * cellMap.cellSize.z,
-            };
-            const chunkMax = {
-              x: chunkMin.x + cellMap.chunkSize.x * cellMap.cellSize.x,
-              y: chunkMin.y + cellMap.chunkSize.y * cellMap.cellSize.y,
-              z: chunkMin.z + cellMap.chunkSize.z * cellMap.cellSize.z,
-            };
+            const chunkMin = chunkMinScratch;
+            chunkMin.x = cx * chunkWorldX;
+            chunkMin.y = cy * chunkWorldY;
+            chunkMin.z = cz * chunkWorldZ;
+            const chunkMax = chunkMaxScratch;
+            chunkMax.x = chunkMin.x + chunkWorldX;
+            chunkMax.y = chunkMin.y + chunkWorldY;
+            chunkMax.z = chunkMin.z + chunkWorldZ;
             if (aabbOutsideVolume(chunkMin, chunkMax, volumeAABB)) continue;
 
             // Only a chunk that's NEVER been uploaded (no glVertexBuffer
@@ -1798,13 +1889,14 @@ export function renderCellMaps(
 
             // Draw each material range
             for (const range of chunk.drawRanges) {
-              const material = cellMap.materials[range.materialIndex];
+              const material = materials[range.materialIndex];
               if (!material) continue;
 
               const sides = material.sides;
 
               // Get albedo texture (base frame anchors the atlas page + fallback)
-              const albedoTextureMap = textureMapCache.get(
+              const albedoTextureMap = rawTextureMap(
+                textureMapCache,
                 material.albedoTextureKey,
               );
               if (
@@ -1819,8 +1911,7 @@ export function renderCellMaps(
               );
               if (!baseAlbedo) continue;
 
-              const atlasTexture =
-                camera.glResources.atlasTextures[baseAlbedo.atlasIndex];
+              const atlasTexture = atlasTextures[baseAlbedo.atlasIndex];
               if (!atlasTexture) continue;
 
               // Bind albedo texture
@@ -1844,30 +1935,30 @@ export function renderCellMaps(
                 sides?.southWest?.albedoFrame,
                 baseAlbedo,
               );
-              gl.uniform4f(uAlbedoBoundsXZ, ...albedoUp.bounds);
-              gl.uniform2f(uAlbedoSizeXZ, ...albedoUp.size);
-              gl.uniform4f(uAlbedoBoundsYZ, ...albedoSE.bounds);
-              gl.uniform2f(uAlbedoSizeYZ, ...albedoSE.size);
-              gl.uniform4f(uAlbedoBoundsXY, ...albedoSW.bounds);
-              gl.uniform2f(uAlbedoSizeXY, ...albedoSW.size);
+              setFrameBounds(gl, uAlbedoBoundsXZ, albedoUp);
+              setFrameSize(gl, uAlbedoSizeXZ, albedoUp);
+              setFrameBounds(gl, uAlbedoBoundsYZ, albedoSE);
+              setFrameSize(gl, uAlbedoSizeYZ, albedoSE);
+              setFrameBounds(gl, uAlbedoBoundsXY, albedoSW);
+              setFrameSize(gl, uAlbedoSizeXY, albedoSW);
 
               // UV mode (custom shapes with mesh UVs): sample the base frame by v_uv.
               gl.uniform1i(uUseMeshUV, range.useMeshUV ? 1 : 0);
               // Per-texel id mask. Material is a draw-range property, not a
               // vertex attribute, so this needs nothing from the mesher.
               gl.uniform1ui(uCellIndex, warnOversizedId(range.materialIndex));
-              gl.uniform4f(uAlbedoBoundsBase, ...baseAlbedo.bounds);
+              setFrameBounds(gl, uAlbedoBoundsBase, baseAlbedo);
 
               // Bind normal texture if available
-              const normalTextureMap = textureMapCache.get(
+              const normalTextureMap = rawTextureMap(
+                textureMapCache,
                 material.normalTextureKey,
               );
               const baseNormal = normalTextureMap
                 ? frameBounds(normalTextureMap, material.normalFrame ?? 0)
                 : null;
               if (normalTextureMap && baseNormal) {
-                const normalAtlasTexture =
-                  camera.glResources.atlasTextures[baseNormal.atlasIndex];
+                const normalAtlasTexture = atlasTextures[baseNormal.atlasIndex];
 
                 if (normalAtlasTexture) {
                   gl.activeTexture(gl.TEXTURE1);
@@ -1889,13 +1980,13 @@ export function renderCellMaps(
                     sides?.southWest?.normalFrame,
                     baseNormal,
                   );
-                  gl.uniform4f(uNormalBoundsXZ, ...normalUp.bounds);
-                  gl.uniform2f(uNormalSizeXZ, ...normalUp.size);
-                  gl.uniform4f(uNormalBoundsYZ, ...normalSE.bounds);
-                  gl.uniform2f(uNormalSizeYZ, ...normalSE.size);
-                  gl.uniform4f(uNormalBoundsXY, ...normalSW.bounds);
-                  gl.uniform2f(uNormalSizeXY, ...normalSW.size);
-                  gl.uniform4f(uNormalBoundsBase, ...baseNormal.bounds);
+                  setFrameBounds(gl, uNormalBoundsXZ, normalUp);
+                  setFrameSize(gl, uNormalSizeXZ, normalUp);
+                  setFrameBounds(gl, uNormalBoundsYZ, normalSE);
+                  setFrameSize(gl, uNormalSizeYZ, normalSE);
+                  setFrameBounds(gl, uNormalBoundsXY, normalSW);
+                  setFrameSize(gl, uNormalSizeXY, normalSW);
+                  setFrameBounds(gl, uNormalBoundsBase, baseNormal);
                   gl.uniform1i(uHasNormal, 1);
                 } else {
                   gl.uniform1i(uHasNormal, 0);
@@ -1907,7 +1998,8 @@ export function renderCellMaps(
               // Bind emissive texture if the material provides one (Part B). Same per-side
               // atlas layout as normal maps; the shader scales it by per-cell v_emission and
               // falls back to albedo when u_hasEmissionTexture is false.
-              const emissionTextureMap = textureMapCache.get(
+              const emissionTextureMap = rawTextureMap(
+                textureMapCache,
                 material.emissionTextureKey,
               );
               const baseEmission = emissionTextureMap
@@ -1915,7 +2007,7 @@ export function renderCellMaps(
                 : null;
               if (emissionTextureMap && baseEmission) {
                 const emissionAtlasTexture =
-                  camera.glResources.atlasTextures[baseEmission.atlasIndex];
+                  atlasTextures[baseEmission.atlasIndex];
 
                 if (emissionAtlasTexture) {
                   gl.activeTexture(gl.TEXTURE2);
@@ -1937,12 +2029,12 @@ export function renderCellMaps(
                     sides?.southWest?.emissionFrame,
                     baseEmission,
                   );
-                  gl.uniform4f(uEmissionBoundsXZ, ...emissionUp.bounds);
-                  gl.uniform2f(uEmissionSizeXZ, ...emissionUp.size);
-                  gl.uniform4f(uEmissionBoundsYZ, ...emissionSE.bounds);
-                  gl.uniform2f(uEmissionSizeYZ, ...emissionSE.size);
-                  gl.uniform4f(uEmissionBoundsXY, ...emissionSW.bounds);
-                  gl.uniform2f(uEmissionSizeXY, ...emissionSW.size);
+                  setFrameBounds(gl, uEmissionBoundsXZ, emissionUp);
+                  setFrameSize(gl, uEmissionSizeXZ, emissionUp);
+                  setFrameBounds(gl, uEmissionBoundsYZ, emissionSE);
+                  setFrameSize(gl, uEmissionSizeYZ, emissionSE);
+                  setFrameBounds(gl, uEmissionBoundsXY, emissionSW);
+                  setFrameSize(gl, uEmissionSizeXY, emissionSW);
                   gl.uniform1i(uHasEmissionTexture, 1);
                 } else {
                   gl.uniform1i(uHasEmissionTexture, 0);
@@ -1961,7 +2053,8 @@ export function renderCellMaps(
               // it: uniforms persist across draw calls, so a material without a
               // texture in a mixed-material chunk would otherwise inherit the
               // previous draw range's flag and sample its atlas rect.
-              const materialTextureMap = textureMapCache.get(
+              const materialTextureMap = rawTextureMap(
+                textureMapCache,
                 material.materialTextureKey,
               );
               const baseMaterial = materialTextureMap
@@ -1969,7 +2062,7 @@ export function renderCellMaps(
                 : null;
               if (materialTextureMap && baseMaterial) {
                 const materialAtlasTexture =
-                  camera.glResources.atlasTextures[baseMaterial.atlasIndex];
+                  atlasTextures[baseMaterial.atlasIndex];
 
                 if (materialAtlasTexture) {
                   gl.activeTexture(gl.TEXTURE5);
@@ -1991,12 +2084,12 @@ export function renderCellMaps(
                     sides?.southWest?.materialFrame,
                     baseMaterial,
                   );
-                  gl.uniform4f(uMaterialBoundsXZ, ...materialUp.bounds);
-                  gl.uniform2f(uMaterialSizeXZ, ...materialUp.size);
-                  gl.uniform4f(uMaterialBoundsYZ, ...materialSE.bounds);
-                  gl.uniform2f(uMaterialSizeYZ, ...materialSE.size);
-                  gl.uniform4f(uMaterialBoundsXY, ...materialSW.bounds);
-                  gl.uniform2f(uMaterialSizeXY, ...materialSW.size);
+                  setFrameBounds(gl, uMaterialBoundsXZ, materialUp);
+                  setFrameSize(gl, uMaterialSizeXZ, materialUp);
+                  setFrameBounds(gl, uMaterialBoundsYZ, materialSE);
+                  setFrameSize(gl, uMaterialSizeYZ, materialSE);
+                  setFrameBounds(gl, uMaterialBoundsXY, materialSW);
+                  setFrameSize(gl, uMaterialSizeXY, materialSW);
                   gl.uniform1i(uHasCellMaterial, 1);
                 } else {
                   gl.uniform1i(uHasCellMaterial, 0);

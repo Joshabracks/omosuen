@@ -123,6 +123,9 @@ export interface WindowConfig {
   ) => void;
 }
 
+/** `worldToLocal` result for `queryCell`, which reads it and is done. */
+const localScratch = { x: 0, y: 0, z: 0 };
+
 export class CellWindow {
   private readonly chunkSize: { x: number; y: number; z: number };
   /** Padding radius in chunks, per axis. Mutable via `resize()`. */
@@ -258,6 +261,12 @@ export class CellWindow {
     wx: number,
     wy: number,
     wz: number,
+    /**
+     * Filled and returned instead of a new object. Pass a scratch object on
+     * any per-cell or per-frame path: a caller that only reads the result
+     * straight away has no reason to allocate one per call.
+     */
+    out?: { x: number; y: number; z: number },
   ): { x: number; y: number; z: number } | null {
     if (!this.originChunk) return null;
     const lx = wx - this.originChunk.cx * this.chunkSize.x;
@@ -273,6 +282,12 @@ export class CellWindow {
     ) {
       return null;
     }
+    if (out) {
+      out.x = lx;
+      out.y = ly;
+      out.z = lz;
+      return out;
+    }
     return { x: lx, y: ly, z: lz };
   }
 
@@ -287,7 +302,7 @@ export class CellWindow {
    */
   queryCell(worldX: number, worldY: number, worldZ: number): number {
     assertFiniteCoordinates(worldX, worldY, worldZ);
-    const local = this.worldToLocal(worldX, worldY, worldZ);
+    const local = this.worldToLocal(worldX, worldY, worldZ, localScratch);
     if (local) {
       return cellStoreGet(local.x, local.y, local.z);
     }

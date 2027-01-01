@@ -16,7 +16,10 @@
  *
  * - Entries hold the same PROXY references the scene tree holds, not raw
  *   targets: they are handed to component methods and engine APIs, which
- *   expect what `newComponent` returned.
+ *   expect what `newComponent` returned. `rawSprites` / `rawTransforms` are
+ *   the same sprites and transforms as raw objects, for a consumer's own
+ *   per-sprite loop: a read through a Proxy allocates, and a loop over every
+ *   sprite in the scene every frame turns that into steady garbage.
  * - A sprite entry exists only if its parent nexus also has a transform --
  *   there is nothing useful a positional consumer can do without one.
  * - Nothing is filtered by `_disposed`, matching `getComponentsByType`'s
@@ -50,6 +53,10 @@ export const sceneIndex = {
   /** The nexus's first transform. Never null within `count`. */
   transforms: [] as TransformT[],
   sprites: [] as SpriteT[],
+  /** `sprites[i]` as a raw object. Read fields from this one in a loop. */
+  rawSprites: [] as SpriteT[],
+  /** `transforms[i]` as a raw object. */
+  rawTransforms: [] as TransformT[],
   /**
    * Whether `nexuses[i]` also carries a vision-source. Fog-of-war needs this
    * per sprite and it is free to collect during the same component scan.
@@ -119,11 +126,15 @@ export function addSpriteEntry(
   transform: TransformT,
   sprite: SpriteT,
   selfLit: boolean,
+  rawTransform: TransformT,
+  rawSprite: SpriteT,
 ): void {
   const i = sceneIndex.count++;
   sceneIndex.nexuses[i] = nexus;
   sceneIndex.transforms[i] = transform;
   sceneIndex.sprites[i] = sprite;
+  sceneIndex.rawTransforms[i] = rawTransform;
+  sceneIndex.rawSprites[i] = rawSprite;
   sceneIndex.selfLit[i] = selfLit;
 }
 
@@ -179,9 +190,16 @@ export function indexNexusComponents(structure: NexusStructure): void {
   }
 
   const sprites = structure.sprites;
+  const rawSprites = structure.rawSprites;
   // The index publishes Proxy references (see the contract above).
   const transform = structure.transformRef;
-  if (sprites !== null && transform !== null) {
+  const rawTransform = structure.transform;
+  if (
+    sprites !== null &&
+    rawSprites !== null &&
+    transform !== null &&
+    rawTransform !== null
+  ) {
     // `selfLit` only needs to know whether there was at least one
     // vision-source. Deliberately NOT a visibility-volume: a volume declares
     // a region visible, it does not make its own nexus an observer. A sprite
@@ -190,7 +208,14 @@ export function indexNexusComponents(structure: NexusStructure): void {
     const selfLit = visionSources !== null;
     const nexus = structure.self;
     for (let i = 0; i < sprites.length; i++) {
-      addSpriteEntry(nexus, transform, sprites[i], selfLit);
+      addSpriteEntry(
+        nexus,
+        transform,
+        sprites[i],
+        selfLit,
+        rawTransform,
+        rawSprites[i],
+      );
     }
   }
 }

@@ -271,7 +271,8 @@ export function collectRenderables(camera: CameraT): Renderables {
   let spriteDraw: SpriteDrawData;
   if (spriteList) {
     // The list carries these, already in step with `sprites`. Its arrays are
-    // shared and replaced whole on a change, never edited.
+    // shared and keep their identity (the list rewrites them in place), so
+    // this wrapper is built once per camera.
     spriteDraw =
       cached && cached.spritesFromList && cached.sprites === sprites
         ? cached.spriteDraw

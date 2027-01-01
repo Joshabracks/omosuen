@@ -157,6 +157,9 @@ function buildIndex(entries: { e: Entity; selfLit?: boolean }[]): FogSweepIndex 
     nexuses: entries.map((n) => n.e.nexus),
     transforms: entries.map((n) => n.e.transform),
     sprites: entries.map((n) => n.e.sprite),
+    // The fixture's entities are plain objects, so raw and Proxy are the same.
+    rawSprites: entries.map((n) => n.e.sprite),
+    rawTransforms: entries.map((n) => n.e.transform),
     selfLit: entries.map((n) => n.selfLit ?? false),
   };
 }

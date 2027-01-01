@@ -8,6 +8,7 @@ import { particleSetOf } from '../../particle-manager/records';
 import type { ParticleSet } from '../../particle-manager/records';
 import { NexusT } from '../../nexus';
 import { structureOf } from '../../nexus/structure';
+import { spriteListOf } from '../../sprite-list';
 import { SpriteT } from '../../sprite';
 import { TransformT } from '../../transform';
 import { ComponentData, castTo, rawOf } from '../../types';
@@ -71,6 +72,8 @@ interface RenderablesCacheEntry extends Renderables {
   visibilityVolumeVersion: number;
   decalManagerVersion: number;
   particleManagerVersion: number;
+  /** `sprites` / `spriteDraw` are the scene's shared list (sprite-list.ts). */
+  spritesFromList: boolean;
   /** Versions `spriteDraw` was resolved at (it also follows `sprites`). */
   spriteDrawTransformVersion: number;
   spriteDrawVisionSourceVersion: number;
@@ -181,7 +184,15 @@ export function collectRenderables(camera: CameraT): Renderables {
   const particleManagerVersion = getRenderableVersion('particle-manager');
   const cached = RENDERABLES_CACHE.get(camera.id!);
 
-  // Recursively collect all sprites from the scene root, unless nothing of
+  // Sprites come from the scene's kept-up-to-date list (sprite-list.ts): a
+  // change anywhere re-reads only the nexuses it touched, where the walk
+  // below re-read every sprite in the scene. The list belongs to a true root,
+  // so a camera whose "scene root" is itself nested in something larger
+  // (which would make it see only part of that tree) keeps the walk.
+  const rawSceneRoot = rawOf(sceneRoot);
+  const spriteList = rawSceneRoot.parent ? null : spriteListOf(rawSceneRoot);
+
+  // The walk: recursively collect all sprites from the scene root, unless nothing of
   // type sprite has changed since this camera last collected them. Hidden
   // sprites (visible === false) are filtered out here -- safe to cache,
   // since the Proxy `set` trap (types.ts) bumps `spriteVersion` on every
@@ -191,10 +202,13 @@ export function collectRenderables(camera: CameraT): Renderables {
   // 04-presentation-layer-visibility-skip/03-render-collection-visibility-split.md
   // for why that's a draw-time-only concern (render-sprites.ts), not safe to
   // fold into this add/remove/visible-toggle-keyed cache.
-  const sprites =
-    cached && cached.spriteVersion === spriteVersion
+  const sprites = spriteList
+    ? spriteList.sprites
+    : cached &&
+        !cached.spritesFromList &&
+        cached.spriteVersion === spriteVersion
       ? cached.sprites
-      : segmentedRenderOrderSort(collectVisibleSprites(rawOf(sceneRoot), []));
+      : segmentedRenderOrderSort(collectVisibleSprites(rawSceneRoot, []));
 
   // Recursively collect all cell maps from the scene root, unless nothing of
   // type cell-map has changed since this camera last collected them.
@@ -254,16 +268,32 @@ export function collectRenderables(camera: CameraT): Renderables {
   // re-collected, or when a transform / vision-source was added or removed
   // anywhere (either can change the answer for a sprite that did not move).
   const transformVersion = getRenderableVersion('transform');
-  const spriteDraw = cached
-    ? cached.spriteDraw
-    : { rawSprites: [], transforms: [], selfLit: [] };
-  if (
-    !cached ||
-    cached.sprites !== sprites ||
-    cached.spriteDrawTransformVersion !== transformVersion ||
-    cached.spriteDrawVisionSourceVersion !== visionSourceVersion
-  ) {
-    resolveSpriteDrawData(sprites, spriteDraw);
+  let spriteDraw: SpriteDrawData;
+  if (spriteList) {
+    // The list carries these, already in step with `sprites`. Its arrays are
+    // shared and replaced whole on a change, never edited.
+    spriteDraw =
+      cached && cached.spritesFromList && cached.sprites === sprites
+        ? cached.spriteDraw
+        : {
+            rawSprites: spriteList.rawSprites,
+            transforms: spriteList.transforms,
+            selfLit: spriteList.selfLit,
+          };
+  } else {
+    // Never reuse the list's shared arrays here: the resolve writes in place.
+    const own = cached && !cached.spritesFromList;
+    spriteDraw = own
+      ? cached.spriteDraw
+      : { rawSprites: [], transforms: [], selfLit: [] };
+    if (
+      !own ||
+      cached.sprites !== sprites ||
+      cached.spriteDrawTransformVersion !== transformVersion ||
+      cached.spriteDrawVisionSourceVersion !== visionSourceVersion
+    ) {
+      resolveSpriteDrawData(sprites, spriteDraw);
+    }
   }
 
   // Update the entry in place: this runs every frame for every camera, and a
@@ -281,6 +311,8 @@ export function collectRenderables(camera: CameraT): Renderables {
     cached.spriteDrawTransformVersion = transformVersion;
     cached.spriteDrawVisionSourceVersion = visionSourceVersion;
     cached.sprites = sprites;
+    cached.spriteDraw = spriteDraw;
+    cached.spritesFromList = spriteList !== null;
     cached.cellMaps = cellMaps;
     cached.lights = lights;
     cached.visionSources = visionSources;
@@ -296,6 +328,7 @@ export function collectRenderables(camera: CameraT): Renderables {
     visibilityVolumeVersion,
     decalManagerVersion,
     particleManagerVersion,
+    spritesFromList: spriteList !== null,
     spriteDrawTransformVersion: transformVersion,
     spriteDrawVisionSourceVersion: visionSourceVersion,
     sprites,

@@ -5,6 +5,7 @@ import { Vector3D } from '../../math';
 import type { NexusT } from '../nexus/data';
 import type { TextureMapT } from '../texture-map/data';
 import { bumpRenderableVersion } from '../renderable-version';
+import { noteSpriteNexusChanged } from '../sprite-list';
 import { normalizePaletteRemap, type PaletteEntry } from './palette';
 
 export type ChannelType = 'albedo' | 'normal' | 'material' | 'emission';
@@ -181,6 +182,7 @@ export const Sprite: SpriteMethods = {
     if (sprite.visible === visible) return;
     sprite.visible = visible;
     bumpRenderableVersion('sprite');
+    noteSpriteNexusChanged(sprite.parent);
   },
 
   /**
@@ -191,7 +193,10 @@ export const Sprite: SpriteMethods = {
    * @param order - Draw-order key (default 0)
    */
   setRenderOrder(sprite: SpriteT, order: number) {
+    if (sprite.renderOrder === order) return;
     sprite.renderOrder = order;
+    // The scene's sprite list holds each entity's layers in this order.
+    noteSpriteNexusChanged(sprite.parent);
   },
 
   /**

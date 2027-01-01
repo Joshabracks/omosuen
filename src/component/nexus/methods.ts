@@ -22,6 +22,12 @@ import {
 } from '../component-lookup-registry';
 import { NexusT } from './data';
 import {
+  dropSpriteList,
+  noteSpriteNexusChanged,
+  noteSpriteSubtreeChanged,
+  noteSpriteSubtreeDetached,
+} from '../sprite-list';
+import {
   noteTransformAttached,
   noteTransformDetached,
 } from '../transform/mobility';
@@ -36,6 +42,24 @@ const RENDERABLE_TYPES = new Set<string>([
   'particle-manager',
   'transform',
 ]);
+
+/**
+ * Tells the scene's sprite list what to look at again after `component` was
+ * added to or taken out of `parent`: a whole subtree for a nexus, the one
+ * nexus for anything its group is built from.
+ */
+function noteSpriteChange(parent: NexusT, component: ComponentData): void {
+  switch (component.type) {
+    case 'nexus':
+      noteSpriteSubtreeChanged(component);
+      break;
+    case 'sprite':
+    case 'transform':
+    case 'vision-source':
+      noteSpriteNexusChanged(parent);
+      break;
+  }
+}
 
 /**
  * Bumps the renderable version of every renderable type found anywhere under
@@ -113,6 +137,11 @@ function detachFromParent(component: ComponentData): void {
   // ...and their only per-frame transform work; a transform that left also
   // changes what the rest of the old nexus's subtree inherits.
   noteTransformDetached(old, component);
+  if (component.type === 'nexus') {
+    noteSpriteSubtreeDetached(component);
+  } else {
+    noteSpriteChange(old, component);
+  }
 
   // Controllers cache what they found around them. One inside a moved nexus
   // can have resolved a messenger above the old place; one left behind can
@@ -264,6 +293,8 @@ export const Nexus: NexusMethods = {
     // World transforms: the new place changes what a subtree inherits, and a
     // dynamic transform puts its ancestors on the per-frame walk.
     noteTransformAttached(n, component);
+    // The scene's sprite list (sprite-list.ts) re-reads what this touched.
+    noteSpriteChange(n, component);
     // See renderable-version.ts -- lets collect-renderables' per-camera cache
     // detect "did a sprite/cell-map/light get added anywhere" cheaply.
     if (RENDERABLE_TYPES.has(component.type)) {
@@ -588,6 +619,10 @@ export const Nexus: NexusMethods = {
   },
   dispose: (component: ComponentData) => {
     const n = component as NexusT;
+    // Its sprites leave the scene's sprite list (a disposed nexus is dropped
+    // when the list next looks), and a root takes its own list with it.
+    noteSpriteNexusChanged(n);
+    dropSpriteList(n);
     // Recursively dispose all child components (depth-first). Routed through
     // disposeComponent (not a direct MethodRegistry[c.type].dispose(c) call)
     // so every disposal path -- including this whole-subtree cascade --

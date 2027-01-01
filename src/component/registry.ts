@@ -157,6 +157,7 @@ import {
 } from './types';
 import type { NexusT } from './nexus/data';
 import { noteTransformDetached } from './transform/mobility';
+import { noteSpriteNexusChanged } from './sprite-list';
 import {
   unregisterByType,
   unregisterByName,
@@ -431,6 +432,14 @@ export function disposeComponent(
     }
     // Same for per-frame transform work (see transform/mobility.ts).
     noteTransformDetached(parentNexus, component);
+    // ...and for what the parent contributes to the scene's sprite list.
+    if (
+      component.type === 'sprite' ||
+      component.type === 'transform' ||
+      component.type === 'vision-source'
+    ) {
+      noteSpriteNexusChanged(parentNexus);
+    }
   }
 }
 

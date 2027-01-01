@@ -447,6 +447,25 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   no sprite and every count reads 0. Fog-of-war retains from its `update` (past the
   `memory: 'none'` bail) and releases in `dispose`. A new reader of `sceneIndex` must retain
   it, or it will read an empty index in a scene without fog-of-war.
+- **The scene's sprite list is kept up to date, not rebuilt.** `sprite-list.ts` holds, per true
+  root nexus, a sequence of **groups**, one per nexus that has sprites, and the flat
+  `sprites` / `rawSprites` / `transforms` / `selfLit` arrays `collectRenderables` hands the draw
+  path. A change re-reads only the nexuses it touched; the old walk re-read every sprite in the
+  scene on any sprite add, removal or `visible` toggle (about 90% of render time under steady
+  spawning). Nothing is watched: the places that change what a nexus contributes call
+  `noteSpriteNexusChanged` (its sprites, first transform or vision-sources; a sprite's `visible`
+  or `renderOrder`), `noteSpriteSubtreeChanged` (a nexus attached or disposed) or
+  `noteSpriteSubtreeDetached` (a nexus moved or removed). **A new way to change any of those
+  must call one of them**, or the draw list goes stale with no error. The flat arrays are
+  shared by every camera and **replaced, never edited**, so array identity is the change
+  signal. Order rules the draw path depends on: a nexus's sprites are adjacent and in
+  `renderOrder` (ties in `components` order); a group's place is **the order in which its
+  nexus first got a sprite in the live tree** (tree order for a list built over an existing
+  scene); a nexus that is detached and attached again, even within one frame, is a new
+  arrival at the end; a group whose sprites are all hidden keeps its place. Between two
+  entities at exactly equal depth, list order decides and nothing game-facing overrides it
+  (`renderOrder` only orders the sprites of one nexus). A camera whose scene root is itself
+  nested under another nexus still uses the old walk (`collectVisibleSprites`).
 - **`nexus.removeComponent(component)` detaches without disposing.** The component (a nexus
   takes its subtree) keeps its state and stops taking part: no update, no world transform, no
   rendering, and tree queries no longer find it. `addComponent` puts it back anywhere. It is

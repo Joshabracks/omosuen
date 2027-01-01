@@ -4,6 +4,7 @@ import { queueInitComponent, attachReady } from '../loop/init';
 import { Nexus, NexusT } from './nexus';
 import { bumpRenderableVersion } from './renderable-version';
 import { invalidateNexusStructure } from './nexus/structure';
+import { noteSpriteNexusChanged } from './sprite-list';
 import {
   noteMobilityChanged,
   noteTransformChanged,
@@ -516,7 +517,18 @@ export function wrapInProxy(component: ComponentData): ComponentData {
         // eslint-disable-next-line @typescript-eslint/ban-ts-comment
         // @ts-expect-error
         c[prop] = value;
-        if (changed) bumpRenderableVersion('sprite');
+        if (changed) {
+          bumpRenderableVersion('sprite');
+          noteSpriteNexusChanged(c.parent);
+        }
+        return true;
+      }
+      // A layer's draw order within its entity is part of the sprite list.
+      if (prop === 'renderOrder' && c.type === 'sprite') {
+        // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+        // @ts-expect-error
+        c[prop] = value;
+        noteSpriteNexusChanged(c.parent);
         return true;
       }
       // A transform's vector replaced whole (`t.position = v`), or its

@@ -35,7 +35,7 @@ import {
 } from './visibility-uniforms';
 import { gatherShapesAt } from './visibility-shapes';
 import { bindDecalUniforms } from './decal-uniforms';
-import { setFogUniforms } from './fog-uniforms';
+import { fogStylesAreOpaque, setFogUniforms } from './fog-uniforms';
 import { computeFogVisibility, fogDrawKind } from '../../fog-of-war/sweep';
 import {
   isPhantomCoveredBySprite,
@@ -127,19 +127,43 @@ const EDGE_PAD_WORLD = 64;
 // Reused scratch buffers for the per-frame draw list. Parallel arrays (not an array
 // of objects) grown only to the high-water sprite count, so steady-state rendering
 // allocates nothing — no GC churn. Indexed by CANDIDATE: a sprite that survived the
-// skip checks and the off-screen reject, in collection order. `sortDrawOrder` then
-// supplies the back-to-front permutation over them.
+// skip checks and the off-screen reject, in collection order. `drawOrder` (below) then
+// supplies the sequence they are drawn in.
 const drawSprites: SpriteT[] = [];
 const drawTransforms: TransformT[] = [];
 // Float64, not Float32: MEMORY_DEPTH_BIAS is far below float32 resolution at
 // world-scale depths, and the tie-break it provides must survive.
 let drawDepths = new Float64Array(256);
-// Parallel to the arrays above: true when the entry draws as a fog-of-war
-// MEMORY (see `fogDrawKind`) -- a phantom sprite (`_fowStatus === 'phantom'`,
-// spawned by fog-of-war/methods.ts's update() as a last-seen stand-in for a
-// real sprite that's currently obscured), or a sprite mid-handover to one. Its
-// record carries SPRITE_FLAG_FOG_MEMORY.
-const drawIsMemory: boolean[] = [];
+// Parallel to the arrays above, sprite candidates only. Everything the second
+// loop needs that the first already had to work out to classify the sprite.
+//
+// CANDIDATE_MEMORY: the entry draws as a fog-of-war MEMORY (see `fogDrawKind`)
+// -- a phantom sprite (`_fowStatus === 'phantom'`, spawned by
+// fog-of-war/methods.ts's update() as a last-seen stand-in for a real sprite
+// that's currently obscured), or a sprite mid-handover to one. Its record
+// carries SPRITE_FLAG_FOG_MEMORY.
+// CANDIDATE_SORTED: the entry can produce a partly transparent fragment (or
+// ties in depth with one that can), so it is blended back to front after the
+// opaque sprites instead of being ordered by the depth buffer.
+const CANDIDATE_MEMORY = 1;
+const CANDIDATE_IGNORE_FOG = 2;
+const CANDIDATE_SORTED = 4;
+let drawFlags = new Uint8Array(256);
+let drawVisibility = new Float32Array(256);
+let drawFogAlpha = new Float32Array(256);
+
+// The draw sequence: candidate indices, opaque sprites first in list order,
+// then the sorted group back to front. `sortDepths` / `sortIndex` are the
+// sorted group's keys and the candidates they belong to.
+let drawOrder = new Uint32Array(256);
+let sortDepths = new Float64Array(256);
+let sortIndex = new Uint32Array(256);
+
+// Depths of the candidates that must be sorted, for finding opaque candidates
+// at exactly the same depth. Cleared every pass.
+const sortedDepthSet = new Set<number>();
+
+const clearDepthScratch = new Float32Array([1]);
 
 /**
  * One instanced draw call: a run of consecutive records (in draw order) whose
@@ -402,10 +426,23 @@ export function renderSprites(
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
-  // Disable hardware depth test — occlusion is handled in the fragment
-  // shader by sampling the cell FBO's depth texture
-  gl.disable(gl.DEPTH_TEST);
-  gl.depthMask(false);
+  // Two kinds of occlusion, two mechanisms.
+  //
+  // By TERRAIN: the fragment shader samples the cell FBO's depth texture.
+  // Terrain is drawn at base resolution and upscaled, so its depth cannot
+  // live in this full-resolution target's depth buffer.
+  //
+  // By OTHER SPRITES: the composite target's own depth buffer, cleared here
+  // and used by this pass alone. Each sprite writes one depth for its whole
+  // quad (its anchor's -- see unified.vert). Opaque sprites are drawn first,
+  // unsorted, testing and writing; everything that can blend is drawn after,
+  // back to front, testing without writing. LEQUAL, so between two sprites
+  // at the same depth the later draw wins -- which is how the layers of one
+  // entity stack in draw order.
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+  gl.depthMask(true);
+  gl.clearBufferfv(gl.DEPTH, 0, clearDepthScratch);
 
   // Disable backface culling for 2D sprites
   gl.disable(gl.CULL_FACE);
@@ -737,6 +774,20 @@ export function renderSprites(
     while (size < spriteTotal) size *= 2;
     drawDepths = new Float64Array(size);
   }
+  if (drawFlags.length < spriteTotal) {
+    let size = drawFlags.length;
+    while (size < spriteTotal) size *= 2;
+    drawFlags = new Uint8Array(size);
+    drawVisibility = new Float32Array(size);
+    drawFogAlpha = new Float32Array(size);
+  }
+  // Whether fog can change a sprite's ALPHA. It does so per fragment (the
+  // shader mixes toward the style opacity by the visibility of the ground
+  // under each fragment), so with fog shapes in play and a style that is not
+  // fully opaque, no fog-affected sprite can be called opaque from here.
+  const fogCanFade = visFrame.count > 0 && !fogStylesAreOpaque(fogOfWar);
+  resetTextureMapMemo();
+  let sortedSprites = 0;
   let drawCount = 0;
   for (let si = 0; si < spriteTotal; si++) {
     const sprite = rawSprites[si];
@@ -805,16 +856,117 @@ export function renderSprites(
 
     drawSprites[drawCount] = sprite;
     drawTransforms[drawCount] = t;
-    // A phantom and the unmoved sprite it stands in for land at IDENTICAL
-    // depth, and the sort below is stable, so their order would otherwise be
-    // whatever collection order happened to produce. That is load-bearing
-    // now: the phantom is the opaque backdrop its sprite fades in over, and a
-    // phantom sorted after its sprite would hide that fade completely. Nudge
-    // memory draws fractionally further away so they always sort first --
-    // a pure tie-break, since the two are at the same world position.
-    drawDepths[drawCount] =
-      pRx + heightScale * p.y + pRz - (isMemory ? MEMORY_DEPTH_BIAS : 0);
-    drawIsMemory[drawCount] = isMemory;
+    // The depth key: the same sum the vertex shader turns into the sprite's
+    // one depth-buffer value.
+    drawDepths[drawCount] = pRx + heightScale * p.y + pRz;
+
+    // Fog COLOUR comes from distance -- the same point fog-of-war's sweep
+    // tests, so a phantom and the sprite it stands in for (which share a
+    // position) get the same number and therefore the same look.
+    // 1.0 when fog isn't active, which the shader reads as fully visible.
+    //
+    // A COVERED phantom is fed 0 regardless. In the memory branch `fogVis`
+    // drives nothing but the `spriteFogMemory && fogVis >= 1.0` discard
+    // (colour there is `fadedRgb` unconditionally), and a covered phantom must
+    // keep drawing until the sprite over it is fully opaque -- it is that
+    // sprite's opaque backdrop. Without this it is discarded the moment its spot
+    // reaches full vision, which on a fast approach is long before the fade-in
+    // finishes, and the background shows through. An UNCOVERED phantom keeps its
+    // real visibility and still discards under full vision: that is the "you
+    // looked right at the spot and nothing is there" path.
+    const phantomNexusId = t.parent?.id;
+    const isPhantom = sprite._fowStatus === 'phantom';
+    const covered =
+      isPhantom &&
+      phantomNexusId !== undefined &&
+      isPhantomCoveredBySprite(phantomNexusId);
+
+    // `SpriteT.ignoreFog`: fully visible by declaration, so the visibility
+    // walk (and its line-of-sight rays) is skipped outright.
+    const ignoreFog = sprite.ignoreFog === true && !isPhantom;
+
+    let spriteVis = 1;
+    if (covered) {
+      spriteVis = 0;
+    } else if (ignoreFog) {
+      spriteVis = 1;
+    } else if (
+      fogMask &&
+      fogCellDims &&
+      fogCellSize &&
+      fogWindowOriginLocalCell
+    ) {
+      spriteVis = computeFogVisibility(
+        p,
+        // The shapes in this sprite's bin: exactly the set the shader walks
+        // at its ground point.
+        gatherShapesAt(visFrame.grid, visFrame.shapes, p.x, p.z, nearShapes),
+        fogMask,
+        fogCellDims,
+        fogWindowOriginLocalCell,
+        fogCellSize,
+        fogUseLineOfSight,
+      );
+    }
+
+    // Fog OPACITY comes from a timer, not from distance. A distance-driven
+    // fade stalls part-way whenever the source stops closing and runs backwards
+    // when it retreats; a timed one always completes. See fog-of-war/methods.ts.
+    //
+    // A phantom's opacity is derived from the presence of the sprite standing
+    // over it wherever there is one, so the pair is complementary from a single
+    // timer rather than two that have to stay in agreement.
+    //
+    // Branch on `isPhantom`, NOT on `isMemory` -- the two are not the same
+    // set. An `'obscuring'` sprite also draws as a memory (it IS the memory
+    // until its phantom lands), but it is a real sprite, so `phantomNexusId`
+    // would be its own nexus and `phantomFogAlpha` would be asked about an id
+    // that is not a phantom's. It happens to answer 1, which is what the hold
+    // wants, but only by missing the lookup.
+    const fogAlpha = isPhantom
+      ? phantomNexusId !== undefined
+        ? phantomFogAlpha(phantomNexusId)
+        : 1
+      : ignoreFog
+        ? 1
+        : spriteFogPresence(sprite.id!);
+
+    // Can every fragment of this sprite be either fully opaque or discarded?
+    // Only then may the depth buffer order it. Each test is one of the factors
+    // of the shader's output alpha (texel * tint * opacity * fog); written as
+    // `!(x >= 1)` so a missing or NaN value counts as translucent.
+    let sorted =
+      isMemory ||
+      !(fogAlpha >= 1) ||
+      !(sprite.opacity >= 1) ||
+      !(sprite.tint.w >= 1) ||
+      (fogCanFade && !ignoreFog);
+    if (!sorted) {
+      const albedoKey = sprite.textureMapKeys.albedo;
+      const albedoMap = albedoKey
+        ? lookupTextureMap(textureMapCache, CHANNEL_ALBEDO, albedoKey)
+        : null;
+      // `undefined` (not scanned yet, or unreadable) counts as translucent.
+      if (!albedoMap || albedoMap.hasPartialAlpha !== false) {
+        sorted = true;
+      } else if (spritePalette(sprite)?.translucent) {
+        sorted = true;
+      } else if (sprite.showSilhouette && !(sprite.silhouetteColor.w >= 1)) {
+        // The silhouette drawn where terrain hides the sprite blends too.
+        sorted = true;
+      }
+    }
+
+    let flags = 0;
+    if (isMemory) flags |= CANDIDATE_MEMORY;
+    if (ignoreFog) flags |= CANDIDATE_IGNORE_FOG;
+    if (sorted) {
+      flags |= CANDIDATE_SORTED;
+      sortedSprites++;
+    }
+    drawFlags[drawCount] = flags;
+    drawVisibility[drawCount] = spriteVis;
+    drawFogAlpha[drawCount] = fogAlpha;
     drawCount++;
   }
 
@@ -859,14 +1011,70 @@ export function renderSprites(
     }
   }
 
-  // Sprite-vs-sprite order is pure draw order (the sprite pass has the depth test
-  // disabled). Stable-sort back-to-front by depth (larger depth = nearer the camera =
-  // drawn last/on top). Stable, so a composited entity's layers (equal depth)
-  // preserve their segmentedRenderOrderSort renderOrder. O(n log n) however far
-  // the candidates' collection order is from their depth order -- which, for a
-  // few thousand sprites spread over a map, is always a long way: an insertion
-  // sort restarting from collection order every frame was quadratic here.
-  const order = sortDrawOrder(drawDepths, drawCount);
+  // Two sprites at EXACTLY the same depth are ordered by draw order (the depth
+  // test is LEQUAL), and the sorted group is drawn after the opaque one. So an
+  // opaque sprite that ties with a sorted one joins the sorted group, where
+  // the stable sort puts the pair back in list order. This is what keeps the
+  // layers of one entity together when only some of them are translucent, and
+  // what keeps a live sprite over the phantom it is standing on.
+  if (sortedSprites > 0 && sortedSprites < spriteCandidates) {
+    sortedDepthSet.clear();
+    for (let i = 0; i < spriteCandidates; i++) {
+      if (drawFlags[i] & CANDIDATE_SORTED) sortedDepthSet.add(drawDepths[i]);
+    }
+    for (let i = 0; i < spriteCandidates; i++) {
+      if (
+        !(drawFlags[i] & CANDIDATE_SORTED) &&
+        sortedDepthSet.has(drawDepths[i])
+      ) {
+        drawFlags[i] |= CANDIDATE_SORTED;
+        sortedSprites++;
+      }
+    }
+    sortedDepthSet.clear();
+  }
+
+  // The draw sequence. Opaque sprites first, in list order and unsorted: the
+  // depth buffer orders them. Then the sorted group -- every sprite that can
+  // blend, and every particle unit -- back to front by depth (larger = nearer
+  // the camera = drawn last), tested against the opaque sprites' depth but not
+  // writing its own. The sort is stable, so equal depths keep list order, and
+  // it is O(n log n) over the sorted group only.
+  if (drawOrder.length < drawCount) {
+    let size = drawOrder.length;
+    while (size < drawCount) size *= 2;
+    drawOrder = new Uint32Array(size);
+    sortDepths = new Float64Array(size);
+    sortIndex = new Uint32Array(size);
+  }
+  let opaqueCount = 0;
+  let sortCount = 0;
+  for (let i = 0; i < spriteCandidates; i++) {
+    const flags = drawFlags[i];
+    if (flags & CANDIDATE_SORTED) {
+      // A phantom and the unmoved sprite it stands in for are at IDENTICAL
+      // depth. The phantom is the opaque backdrop its sprite fades in over,
+      // and a phantom drawn after its sprite would hide that fade completely.
+      // Nudge memory draws fractionally further away so they always sort
+      // first -- a pure tie-break, since the two are at the same position.
+      sortDepths[sortCount] =
+        drawDepths[i] - (flags & CANDIDATE_MEMORY ? MEMORY_DEPTH_BIAS : 0);
+      sortIndex[sortCount++] = i;
+    } else {
+      drawOrder[opaqueCount++] = i;
+    }
+  }
+  for (let i = spriteCandidates; i < drawCount; i++) {
+    sortDepths[sortCount] = drawDepths[i];
+    sortIndex[sortCount++] = i;
+  }
+  if (sortCount > 0) {
+    const sortedOrder = sortDrawOrder(sortDepths, sortCount);
+    for (let i = 0; i < sortCount; i++) {
+      drawOrder[opaqueCount + i] = sortIndex[sortedOrder[i]];
+    }
+  }
+  const order = drawOrder;
 
   // Write one instance record per drawn sprite, in draw order, and group the
   // records into batches. Draw order is never changed to make a batch: a batch
@@ -888,9 +1096,31 @@ export function renderSprites(
   // share one), saving the table lookup.
   let lastPalette: PackedPalette | null = null;
   let lastPaletteSlot = 0;
+  // The first batch of the sorted group: from it on, depth is tested but not
+  // written. A batch never spans the boundary.
+  let firstSortedBatch = -1;
 
   for (let oi = 0; oi < drawCount; oi++) {
     const di = order[oi];
+    if (oi === opaqueCount) {
+      if (instanceCount > batchStart) {
+        pushBatch(
+          batchCount++,
+          batchStart,
+          instanceCount - batchStart,
+          albedoPage,
+          normalPage,
+          emissionPage,
+          materialPage,
+        );
+      }
+      batchStart = instanceCount;
+      albedoPage = -1;
+      normalPage = -1;
+      emissionPage = -1;
+      materialPage = -1;
+      firstSortedBatch = batchCount;
+    }
     if (di >= spriteCandidates) {
       // A particle draw unit: it ends the current run of sprites and is a
       // batch of its own. No instance record is written for it.
@@ -925,85 +1155,13 @@ export function renderSprites(
     }
     const sprite = drawSprites[di];
     const spriteTransform = drawTransforms[di];
-    const isMemory = drawIsMemory[di];
+    const candidateFlags = drawFlags[di];
+    const isMemory = (candidateFlags & CANDIDATE_MEMORY) !== 0;
+    const ignoreFog = (candidateFlags & CANDIDATE_IGNORE_FOG) !== 0;
+    // Fog visibility and fog opacity, worked out in the first loop.
+    const spriteVis = drawVisibility[di];
+    const fogAlpha = drawFogAlpha[di];
     const sWorldPos = spriteTransform.worldPosition;
-
-    // Fog COLOUR comes from distance -- the same point fog-of-war's sweep
-    // tests, so a phantom and the sprite it stands in for (which share a
-    // position) get the same number and therefore the same look.
-    // 1.0 when fog isn't active, which the shader reads as fully visible.
-    //
-    // A COVERED phantom is fed 0 regardless. In the memory branch `fogVis`
-    // drives nothing but the `spriteFogMemory && fogVis >= 1.0` discard
-    // (colour there is `fadedRgb` unconditionally), and a covered phantom must
-    // keep drawing until the sprite over it is fully opaque -- it is that
-    // sprite's opaque backdrop. Without this it is discarded the moment its spot
-    // reaches full vision, which on a fast approach is long before the fade-in
-    // finishes, and the background shows through. An UNCOVERED phantom keeps its
-    // real visibility and still discards under full vision: that is the "you
-    // looked right at the spot and nothing is there" path.
-    const phantomNexusId = spriteTransform.parent?.id;
-    const isPhantom = sprite._fowStatus === 'phantom';
-    const covered =
-      isPhantom &&
-      phantomNexusId !== undefined &&
-      isPhantomCoveredBySprite(phantomNexusId);
-
-    // `SpriteT.ignoreFog`: fully visible by declaration, so the visibility
-    // walk (and its line-of-sight rays) is skipped outright.
-    const ignoreFog = sprite.ignoreFog === true && !isPhantom;
-
-    let spriteVis = 1;
-    if (covered) {
-      spriteVis = 0;
-    } else if (ignoreFog) {
-      spriteVis = 1;
-    } else if (
-      fogMask &&
-      fogCellDims &&
-      fogCellSize &&
-      fogWindowOriginLocalCell
-    ) {
-      spriteVis = computeFogVisibility(
-        sWorldPos,
-        // The shapes in this sprite's bin: exactly the set the shader walks
-        // at its ground point.
-        gatherShapesAt(
-          visFrame.grid,
-          visFrame.shapes,
-          sWorldPos.x,
-          sWorldPos.z,
-          nearShapes,
-        ),
-        fogMask,
-        fogCellDims,
-        fogWindowOriginLocalCell,
-        fogCellSize,
-        fogUseLineOfSight,
-      );
-    }
-
-    // Fog OPACITY comes from a timer, not from distance. A distance-driven
-    // fade stalls part-way whenever the source stops closing and runs backwards
-    // when it retreats; a timed one always completes. See fog-of-war/methods.ts.
-    //
-    // A phantom's opacity is derived from the presence of the sprite standing
-    // over it wherever there is one, so the pair is complementary from a single
-    // timer rather than two that have to stay in agreement.
-    //
-    // Branch on `isPhantom`, NOT on `isMemory` -- the two are not the same
-    // set. An `'obscuring'` sprite also draws as a memory (it IS the memory
-    // until its phantom lands), but it is a real sprite, so `phantomNexusId`
-    // would be its own nexus and `phantomFogAlpha` would be asked about an id
-    // that is not a phantom's. It happens to answer 1, which is what the hold
-    // wants, but only by missing the lookup.
-    const fogAlpha = isPhantom
-      ? phantomNexusId !== undefined
-        ? phantomFogAlpha(phantomNexusId)
-        : 1
-      : ignoreFog
-        ? 1
-        : spriteFogPresence(sprite.id!);
 
     // Get albedo texture map (required)
     const textureMapKeys = sprite.textureMapKeys;
@@ -1206,7 +1364,7 @@ export function renderSprites(
   resetTextureMapMemo();
 
   // Upload the records (and any new palette slots), then one instanced draw
-  // per batch, back-to-front. A page is re-bound only when it changes, and a
+  // per batch, in draw order. A page is re-bound only when it changes, and a
   // channel's sampler is pointed at its unit only once a batch actually binds
   // something there -- exactly as before, an unused channel leaves both its
   // unit and its sampler uniform untouched.
@@ -1214,6 +1372,7 @@ export function renderSprites(
     instanceCount > 0
       ? uploadSpriteInstances(gl, camera.id!, instanceCount)
       : null;
+  if (firstSortedBatch === -1) firstSortedBatch = batchCount;
   if (uploaded || unitCount > 0) {
     // True while the particle program is current (see render-particles.ts).
     let inParticles = false;
@@ -1222,6 +1381,8 @@ export function renderSprites(
     let boundEmission = -1;
     let boundMaterial = -1;
     for (let b = 0; b < batchCount; b++) {
+      // The sorted group starts here: keep testing, stop writing.
+      if (b === firstSortedBatch) gl.depthMask(false);
       const o = b * BATCH_INTS;
       const batchAlbedo = batches[o + 2];
       const batchNormal = batches[o + 3];
@@ -1234,7 +1395,9 @@ export function renderSprites(
         // the page bindings tracked above stay valid across it.
         if (!particlePass) continue;
         if (!inParticles) {
-          if (!enterParticlePass(particlePass)) continue;
+          // Depth-tested, so a unit is hidden by the opaque sprites in front
+          // of it; a particle never writes depth.
+          if (!enterParticlePass(particlePass, true)) continue;
           inParticles = true;
         }
         drawParticleSlab(
@@ -1242,6 +1405,7 @@ export function renderSprites(
           drawUnitSets[batchNormal],
           batches[o],
           batches[o + 1],
+          drawUnits[batchNormal].position,
         );
         continue;
       }
@@ -1288,7 +1452,10 @@ export function renderSprites(
   drawUnits.length = 0;
   drawUnitSets.length = 0;
 
-  // Restore depth mask state
+  // Leave depth state as the rest of the frame expects it: every other pass
+  // that draws into this target does so untested.
+  gl.disable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LESS);
   gl.depthMask(true);
 
   // Unbind the cell FBO's textures to prevent a feedback loop on the next

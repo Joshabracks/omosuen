@@ -18,6 +18,9 @@
  *   work     fraction of entities carrying a `timer`, a
  *            component with an `update()`                  (default 0)
  *   spawn    entities created AND disposed per frame       (default 0)
+ *   spacing  world units between entities. The default keeps
+ *            almost all of them off screen; about 10 puts
+ *            thousands on screen, to measure drawing          (default 48)
  *   static   1 = every entity that is not moved gets a
  *            `mobility: 'static'` transform                (default 0)
  *   check    1 = leave the engine's static-transform
@@ -52,6 +55,7 @@ function readConfig() {
         work: num('work', 0),
         spawn: num('spawn', 0),
         static: num('static', 0),
+        spacing: num('spacing', SPACING),
         check: num('check', 0),
         ...(window.nexusStressConfig || {}),
     };
@@ -135,9 +139,9 @@ async function createEntity(parent, index, config, moves = false) {
         mobility: config.static && !moves ? 'static' : 'dynamic',
         name: `E${index} T`,
         position: new Omosuen.Vector3D(
-            (index % cols) * SPACING,
+            (index % cols) * config.spacing,
             0,
-            Math.floor(index / cols) * SPACING,
+            Math.floor(index / cols) * config.spacing,
         ),
     }, nexus);
     for (let s = 0; s < config.sprites; s++) {
@@ -258,7 +262,7 @@ export async function createScene() {
     viewport.canvas.style.height = '100%';
 
     const cols = Math.ceil(Math.sqrt(config.n));
-    const centre = (cols * SPACING) / 2;
+    const centre = (cols * config.spacing) / 2;
     const cameraNexus = await Omosuen.newComponent('nexus', { name: 'Stress Camera Nexus' }, scene);
     await Omosuen.newComponent('transform', {
         mobility: 'dynamic',

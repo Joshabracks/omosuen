@@ -224,6 +224,39 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   **raw** component objects (`rawOf`, resolved in `collect-renderables`'s `spriteDraw`), which is
   read-only by contract — writes still go through the Proxy. `test:sprite-batch` pins the sort's
   stability and the palette-table addressing.
+- **Sprites are ordered against each other by a depth buffer, and only the ones that can
+  blend are sorted.** The composite target (`framebufferB`) has a full-resolution depth
+  attachment that the sprite pass clears and is the only user of; terrain depth is never in
+  it, so a sprite is still hidden by terrain in the fragment shader, against the cell FBO's
+  depth texture. `unified.vert` writes ONE depth for a sprite's whole quad, its anchor's
+  (`gl_Position.z`), and hands the per-vertex depth the terrain test needs to the fragment
+  shader as `v_spriteDepth`; don't compare terrain against `gl_FragCoord.z` in sprite mode
+  again. `renderSprites` classifies every candidate in its first loop: a sprite is **opaque**
+  only if every fragment it can produce is fully opaque or discarded, which means each factor
+  of the shader's output alpha is 1 (`opacity`, `tint.w`, the fog timer alpha), it is not a
+  memory draw, fog cannot fade it (no fog shapes, `ignoreFog`, or both fog style opacities are
+  1 -- fog alpha is per fragment, so with a see-through style no fog-affected sprite counts as
+  opaque), its albedo map has `hasPartialAlpha === false`, its palette remap is not
+  `translucent`, and its silhouette colour is opaque. Opaque sprites are drawn first, in list
+  order, unsorted, with depth test `LEQUAL` and depth writes; everything else (plus every
+  world-layer particle unit) is sorted back to front and drawn after, tested but not writing.
+  A **new source of sprite alpha must be added to that classification**, or a sprite will
+  write depth through a see-through pixel and punch a hole in what is behind it.
+  `LEQUAL` is what makes draw order decide between equal depths, so layers of one entity
+  still stack by `renderOrder`; an opaque sprite at exactly the depth of a sorted one joins
+  the sorted group, which keeps mixed layers and a sprite standing on its phantom in list
+  order. `TextureMapT.hasPartialAlpha` is set by the atlas manager from a pixel scan
+  (`texture-map/alpha-scan.ts`, a leaf module; alpha 0-2 is discarded by the shader, 255 is
+  opaque, anything between blends) when it first reads a map's source image; `undefined` or
+  an unreadable image counts as translucent, which is always correct and only slower. A
+  particle unit is depth-tested as ONE item: `particle.vert` writes the unit's depth
+  (`u_unitDepth`, a hair nearer than a sprite at the same place) and carries each particle's
+  own depth to the fragment shader as `v_depth` for the terrain test and soft fade. Known
+  limits: the depth buffer is 24-bit, so two opaque sprites closer in depth than its step
+  are ordered by draw order, not depth; one soft texel anywhere in a texture map's frames
+  makes every sprite using that map sorted; and in a scene with default fog styles every
+  fog-affected sprite is sorted, so fog scenes gain nothing. `test:alpha-scan` pins the scan
+  and the palette flag.
 - **Decals are records in a manager, not components.** A `decal-manager` component
   (`src/component/decal-manager/`, GLOBAL-unique) owns every decal in the scene as a plain,
   JSON-safe `DecalRecord` carrying its own world `position`, addressed by a string id:
@@ -502,6 +535,7 @@ npm run test:wasm          # WASM solidity golden suite
 npm run test:wasm-mesh     # WASM mesher golden suite
 npm run test:wasm-audio    # WASM audio golden suite
 npm run test:audio-graph   # voice chain, buses, inserts (fake Web Audio context)
+npm run test:alpha-scan    # partial-alpha scan + palette translucency (sprite depth ordering)
 npm run test:decals        # decal store: binning + projection mirror
 npm run test:decal-presentation  # decal fog tracking rules
 npm run test:animation-cues  # frame-advance loop + cue rules

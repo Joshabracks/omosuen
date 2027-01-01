@@ -19,6 +19,7 @@ flat in vec4 v_color;       // rgb, a = opacity (not premultiplied)
 flat in vec4 v_quad;        // xy = centre in screen pixels, zw = size in pixels
 flat in vec2 v_rotation;    // cos, sin
 flat in vec4 v_look;        // shape, additive, pixel snap, softness (window depth)
+flat in highp float v_depth; // this particle's own window depth
 flat in vec4 v_frame;       // atlas rect (minU, minV, maxU, maxV); zero = a plain shape
 
 layout(location = 0) out vec4 fragColor;
@@ -31,7 +32,7 @@ void main() {
     // one texture read. Same test, same bridge, as the sprite pass.
     vec2 fboUV = gl_FragCoord.xy / u_screenSize * u_fboUvScale + u_fboUvOffset;
     float terrainDepth = texture(u_depthTexture, fboUV).r;
-    if (terrainDepth < gl_FragCoord.z) discard;
+    if (terrainDepth < v_depth) discard;
 
     // Where the shape is evaluated. In full pixel snap that is the centre of
     // the terrain pixel this fragment falls in, so the particle is drawn in
@@ -66,7 +67,7 @@ void main() {
     }
     // Soft particles: fade out over the last stretch before the terrain
     // behind, so a puff sinks into a wall instead of being cut by it.
-    if (v_look.w > 0.0) alpha *= clamp((terrainDepth - gl_FragCoord.z) / v_look.w, 0.0, 1.0);
+    if (v_look.w > 0.0) alpha *= clamp((terrainDepth - v_depth) / v_look.w, 0.0, 1.0);
     if (alpha <= 0.0) discard;
 
     // Premultiplied, so one blend function (ONE, ONE_MINUS_SRC_ALPHA) serves

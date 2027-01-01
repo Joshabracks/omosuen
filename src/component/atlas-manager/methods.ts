@@ -9,6 +9,12 @@ import { Vector2D } from '../../math';
 import type { PackedFrame } from '../texture-map/types';
 import { Nexus } from '../nexus/methods';
 import { TextureMap } from '../texture-map';
+import {
+  imageHasPartialAlpha,
+  releaseAlphaScan,
+  type AlphaScanRect,
+} from '../texture-map/alpha-scan';
+import { rawOf } from '../types';
 
 export interface AtlasManagerMethods extends ComponentMethods {
   type: 'atlas-manager';
@@ -337,6 +343,35 @@ function ensureOriginalFrames(tm: TextureMapT, image: CanvasImageSource): void {
       },
     ];
   }
+  scanPartialAlpha(tm, image);
+}
+
+// The source image each texture map's alpha was last scanned from, by RAW
+// texture map. A map is rescanned only when it is handed a different image.
+const alphaScanned = new WeakMap<object, CanvasImageSource>();
+
+/**
+ * Records on the texture map whether its frames have partly transparent
+ * texels (see texture-map/alpha-scan.ts). The sprite pass reads it to decide
+ * whether a sprite can be ordered by the depth buffer.
+ */
+function scanPartialAlpha(tm: TextureMapT, image: CanvasImageSource): void {
+  const raw = rawOf(tm);
+  if (alphaScanned.get(raw) === image && raw.hasPartialAlpha !== undefined) {
+    return;
+  }
+  const { width, height } = sourceDims(image);
+  const rects: AlphaScanRect[] = [];
+  for (const frame of raw.originalFrames) {
+    rects.push({
+      x: frame.position.x,
+      y: frame.position.y,
+      width: frame.size.x,
+      height: frame.size.y,
+    });
+  }
+  raw.hasPartialAlpha = imageHasPartialAlpha(image, width, height, rects);
+  alphaScanned.set(raw, image);
 }
 
 /**
@@ -486,6 +521,7 @@ async function* compileSteps(am: AtlasManagerT): AsyncGenerator<void> {
       }
     }
   }
+  releaseAlphaScan();
   yield;
 
   // Pack into a persistent packer state so retain mode can keep packing new
@@ -662,6 +698,7 @@ async function* incrementalSteps(am: AtlasManagerT): AsyncGenerator<void> {
       });
     }
   }
+  releaseAlphaScan();
 
   // Hand space held by no-longer-referenced frames back to the packer first, so
   // this pass's new frames can land in it.

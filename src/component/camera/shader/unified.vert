@@ -44,6 +44,10 @@ out vec3 v_origWorldPos;
 // under its footprint are sampled instead of at one point. Cell mode writes
 // the fragment position and never reads it back.
 out vec3 v_spriteGroundPos;
+// Sprites only: this vertex's own window-space depth, which the fragment
+// shader compares against terrain depth. NOT gl_Position.z -- that is one
+// value for the whole sprite (see the sprite branch).
+out highp float v_spriteDepth;
 out float v_emission;
 flat out vec3 v_trueFaceDir;
 // 1.0 when this cell face belongs to a `CellData.ignoreFog` cell (cells only).
@@ -113,6 +117,7 @@ void main() {
         // world-space.
         v_origWorldPos = a_origPosition;
         v_spriteGroundPos = a_origPosition;
+        v_spriteDepth = 0.0;  // Sprites only
         // The mesher adds 2.0 to the emission float of a cell that ignores fog
         // (IGNORE_FOG_EMISSION_OFFSET in the render crate); emission proper is
         // 0..1. Every vertex of a face carries the same value, so the flat
@@ -260,9 +265,23 @@ void main() {
 
         // Same depth formula as cells (centered + biased for yaw safety), with
         // +1.0 so the sprite renders just in front of the cell surface at its position.
-        float clipDepth = axoClipDepth(axo, anchorRotated, depthYTerm, 1.0);
+        //
+        // That per-vertex depth is for the TERRAIN comparison only, and goes
+        // to the fragment shader as a window-space varying (depth range is
+        // the default 0..1, so window depth = clip * 0.5 + 0.5).
+        v_spriteDepth = axoClipDepth(axo, anchorRotated, depthYTerm, 1.0) * 0.5 + 0.5;
 
-        gl_Position = vec4(clipSpace * vec2(1, -1), clipDepth, 1.0);
+        // gl_Position.z is the depth that orders sprites AGAINST EACH OTHER in
+        // the composite target's depth buffer, and it is the anchor's: one
+        // value for the whole quad, and the same value for every sprite at the
+        // same world position. Both halves matter. Layers of one entity pass
+        // the LEQUAL test over each other only because their depths are
+        // identical, and two overlapping sprites must not interpenetrate along
+        // a sloped depth. It is the key the CPU sort uses for the sprites that
+        // are still sorted (render-sprites.ts).
+        float orderDepth = axoClipDepth(axo, anchorRotated, heightScale * spritePosition.y, 1.0);
+
+        gl_Position = vec4(clipSpace * vec2(1, -1), orderDepth, 1.0);
         v_uv = a_uv;
 
         v_worldPos = spritePosition;

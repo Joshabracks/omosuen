@@ -59,6 +59,11 @@ export interface PackedPalette {
   from: Uint32Array;
   to: Uint32Array;
   count: number;
+  /**
+   * True when an entry sets an alpha strictly between transparent and opaque,
+   * so a remapped texel can come out partly transparent.
+   */
+  translucent: boolean;
 }
 
 function toRgb8(value: unknown): Rgb8 | null {
@@ -179,6 +184,7 @@ export function packPaletteRemap(entries: PaletteEntry[]): PackedPalette {
   const from = new Uint32Array(MAX_PALETTE_ENTRIES);
   const to = new Uint32Array(MAX_PALETTE_ENTRIES);
   const count = Math.min(entries.length, MAX_PALETTE_ENTRIES);
+  let translucent = false;
   for (let i = 0; i < count; i++) {
     const e = entries[i];
     let f = packRgb8(e.from);
@@ -187,11 +193,13 @@ export function packPaletteRemap(entries: PaletteEntry[]): PackedPalette {
     if (e.alpha !== undefined) {
       f |= PALETTE_FLAG_ALPHA;
       t |= (e.alpha & 0xff) << 24;
+      const alpha = e.alpha & 0xff;
+      if (alpha > 0 && alpha < 255) translucent = true;
     }
     from[i] = f >>> 0;
     to[i] = t >>> 0;
   }
-  return { source: entries, from, to, count };
+  return { source: entries, from, to, count, translucent };
 }
 
 /** Deep copy (so a phantom or a clone never shares the caller's arrays). */

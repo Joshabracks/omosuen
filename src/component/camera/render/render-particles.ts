@@ -78,6 +78,7 @@ interface ParticleProgram {
   fboUvOffset: WebGLUniformLocation | null;
   fboSize: WebGLUniformLocation | null;
   instanceBase: WebGLUniformLocation | null;
+  unitDepth: WebGLUniformLocation | null;
   visNumShapes: WebGLUniformLocation | null;
   visGridOrigin: WebGLUniformLocation | null;
   visBinSize: WebGLUniformLocation | null;
@@ -158,6 +159,7 @@ export function initParticleResources(
     fboUvOffset: u('u_fboUvOffset'),
     fboSize: u('u_fboSize'),
     instanceBase: u('u_instanceBase'),
+    unitDepth: u('u_unitDepth'),
     visNumShapes: u('u_visNumShapes'),
     visGridOrigin: u('u_visGridOrigin'),
     visBinSize: u('u_visBinSize'),
@@ -246,7 +248,10 @@ function wrapMod(v: number, d: number): number {
  * Assumes the composite target is bound. Returns false when this camera has
  * no particle program (it failed to build): nothing was changed.
  */
-export function enterParticlePass(pass: ParticlePass): boolean {
+export function enterParticlePass(
+  pass: ParticlePass,
+  depthTested = false,
+): boolean {
   const { camera, viewport, gl } = pass;
   const state = programs.get(camera.id!);
   if (!state) return false;
@@ -258,9 +263,17 @@ export function enterParticlePass(pass: ParticlePass): boolean {
   // alpha and additive particles, in one draw.
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-  // Occlusion is the fragment shader's test against the cell depth texture,
-  // exactly as for sprites.
-  gl.disable(gl.DEPTH_TEST);
+  // Occlusion by TERRAIN is the fragment shader's test against the cell depth
+  // texture, exactly as for sprites. The hardware test is only for a
+  // world-layer unit drawn in the middle of the sprite pass (`depthTested`):
+  // it hides the unit behind the opaque sprites in front of it. A particle
+  // never writes depth.
+  if (depthTested) {
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+  } else {
+    gl.disable(gl.DEPTH_TEST);
+  }
   gl.depthMask(false);
   gl.disable(gl.CULL_FACE);
 
@@ -382,11 +395,25 @@ export function drawParticleSlab(
   set: ParticleSet,
   first: number,
   count: number,
+  unitPosition: { x: number; y: number; z: number } | null = null,
 ): void {
   if (count <= 0) return;
   const state = programs.get(pass.camera.id!);
   if (!state) return;
   const gl = pass.gl;
+  // A world-layer unit is depth-tested as one item, at its centre; the
+  // overlay layer is not tested at all. See u_unitDepth in particle.vert.
+  if (unitPosition) {
+    gl.uniform4f(
+      state.unitDepth,
+      unitPosition.x,
+      unitPosition.y,
+      unitPosition.z,
+      1,
+    );
+  } else {
+    gl.uniform4f(state.unitDepth, 0, 0, 0, 0);
+  }
   bindParticleSet(gl, set, pass.frame, pass.camera.id!);
   // gl_InstanceID restarts at 0 for every draw.
   gl.uniform1i(state.instanceBase, first);

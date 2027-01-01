@@ -314,9 +314,11 @@ export function allocateCameraTargets(
   // scaled up, and the sprite pass then draws into it at full resolution. That
   // ordering is what keeps pixelated terrain under crisp sprites.
   //
-  // No depth attachment. The sprite pass disables the hardware depth test and
-  // resolves occlusion in the fragment shader against the cell FBO's depth
-  // texture, so there is nothing here to depth-test against.
+  // Its depth attachment belongs to the sprite pass, which clears it and uses
+  // it to order sprites against each other. Terrain depth is never copied
+  // into it (it is base resolution): a sprite is hidden by terrain in the
+  // fragment shader, against the cell FBO's depth texture. Every other pass
+  // that draws here does so with the depth test off.
   const fullWidth = viewport.width;
   const fullHeight = viewport.height;
 
@@ -401,6 +403,30 @@ export function allocateCameraTargets(
     gl.COLOR_ATTACHMENT2,
   ]);
 
+  const compositeDepthBuffer =
+    res.compositeDepthBuffer ?? gl.createRenderbuffer();
+  if (!compositeDepthBuffer) {
+    console.error(
+      `[camera] Camera '${camera.name}' failed to create composite depth buffer`,
+    );
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return false;
+  }
+  gl.bindRenderbuffer(gl.RENDERBUFFER, compositeDepthBuffer);
+  gl.renderbufferStorage(
+    gl.RENDERBUFFER,
+    gl.DEPTH_COMPONENT24,
+    fullWidth,
+    fullHeight,
+  );
+  gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+  gl.framebufferRenderbuffer(
+    gl.FRAMEBUFFER,
+    gl.DEPTH_ATTACHMENT,
+    gl.RENDERBUFFER,
+    compositeDepthBuffer,
+  );
+
   const statusB = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
@@ -483,6 +509,7 @@ export function allocateCameraTargets(
   res.compositeTexture = compositeTexture;
   res.compositeIdTexture = compositeIdTexture;
   res.compositeAuxTexture = compositeAuxTexture;
+  res.compositeDepthBuffer = compositeDepthBuffer;
 
   return true;
 }
@@ -512,6 +539,9 @@ export function disposeCameraTargets(
     if (res.compositeTexture) gl.deleteTexture(res.compositeTexture);
     if (res.compositeIdTexture) gl.deleteTexture(res.compositeIdTexture);
     if (res.compositeAuxTexture) gl.deleteTexture(res.compositeAuxTexture);
+    if (res.compositeDepthBuffer) {
+      gl.deleteRenderbuffer(res.compositeDepthBuffer);
+    }
   }
 
   res.framebuffer = null;
@@ -526,6 +556,7 @@ export function disposeCameraTargets(
   res.compositeTexture = null;
   res.compositeIdTexture = null;
   res.compositeAuxTexture = null;
+  res.compositeDepthBuffer = null;
 }
 
 /**

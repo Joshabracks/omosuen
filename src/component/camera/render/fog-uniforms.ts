@@ -85,6 +85,17 @@ export function fogUsesExploredHistory(fogOfWar: FogOfWarT | null): boolean {
 }
 
 /**
+ * True when neither fog style lowers opacity, so fog changes a sprite's colour
+ * but never its alpha. The sprite pass uses it to decide whether a fog-affected
+ * sprite can still be treated as opaque.
+ */
+export function fogStylesAreOpaque(fogOfWar: FogOfWarT | null): boolean {
+  const faded = fogOfWar?.fadedStyle ?? DEFAULT_FADED;
+  const hidden = fogOfWar?.hiddenStyle ?? DEFAULT_HIDDEN;
+  return faded.opacity >= 1 && hidden.opacity >= 1;
+}
+
+/**
  * Uploads every style and mode uniform. `null` means no fog-of-war component in
  * the scene, which renders as the defaults above with `memory: 'none'`.
  */

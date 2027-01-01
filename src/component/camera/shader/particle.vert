@@ -31,6 +31,12 @@ uniform highp sampler2D u_particleEmitters;
 uniform highp sampler2D u_particleEffects;
     // gl_InstanceID restarts at 0 for every draw; this is the draw's first record.
 uniform int u_instanceBase;
+// xyz = the world position of the draw unit being drawn, w = 1 when set.
+// A world-layer unit is ordered against sprites as ONE item, so every
+// particle in it writes the unit's depth to gl_Position.z and is tested
+// against the sprite depth buffer with it. w = 0 (the overlay layer, drawn
+// with the depth test off) keeps each particle's own depth.
+uniform highp vec4 u_unitDepth;
 
     // The bridge from a full-resolution screen position to the base-resolution
     // cell framebuffer (render/framebuffers.ts computeFboUvBridge), which is
@@ -76,6 +82,9 @@ uniform highp sampler2D u_particleLights;
 uniform vec3 u_baseLight;
 const float DRAG_EPSILON = 1e-4;        // must match motion.ts
 const float TAU = 6.2831853;
+// Raw-depth units (world units). Far above the 24-bit depth step, far below
+// anything visible.
+const float UNIT_DEPTH_NUDGE = 0.03;
 
 // Per-particle values the fragment shader needs. All flat: every fragment of
 // a particle shares them.
@@ -83,6 +92,10 @@ flat out vec4 v_color;        // rgb, a = opacity (not premultiplied)
 flat out vec4 v_quad;         // xy = centre in screen pixels, zw = size in pixels
 flat out vec2 v_rotation;     // cos, sin
 flat out vec4 v_look;         // shape, additive, pixel snap, softness (window depth)
+// This particle's own window-space depth, for the terrain test and soft
+// fade. gl_FragCoord.z cannot be used for those: for a world-layer unit it is
+// the UNIT's depth (see u_unitDepth).
+flat out highp float v_depth;
 flat out vec4 v_frame;        // atlas rect (minU, minV, maxU, maxV); zero = a plain shape
 
 vec4 recordTexel(int index) {
@@ -335,7 +348,16 @@ void main() {
     // Depth: the particle's own, shared by the whole quad, nudged toward the
     // camera exactly as a sprite is so it draws over the surface it sits on.
     float clipDepth = axoClipDepth(axo, rotated, axo.heightScale * worldPos.y, 1.0);
-    gl_Position = vec4(cornerPx / u_screenSize * 2.0 - 1.0, clipDepth, 1.0);
+    v_depth = clipDepth * 0.5 + 0.5;
+    float orderDepth = clipDepth;
+    if (u_unitDepth.w > 0.5) {
+        // The unit's centre, with a bias a hair past a sprite's (1.0): a unit
+        // at exactly a sprite's position must draw over it, and the two
+        // programs cannot be relied on to round the same sum the same way.
+        orderDepth = axoClipDepth(axo, axoRotate(axo, u_unitDepth.xyz),
+            axo.heightScale * u_unitDepth.y, 1.0 + UNIT_DEPTH_NUDGE);
+    }
+    gl_Position = vec4(cornerPx / u_screenSize * 2.0 - 1.0, orderDepth, 1.0);
 
     v_color = color;
     v_quad = vec4(centre, sizePx);

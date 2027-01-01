@@ -317,6 +317,13 @@ export interface CameraT
      * existing alpha blend rather than being computed separately.
      */
     compositeAuxTexture: WebGLTexture | null;
+    /**
+     * Composite depth attachment (DEPTH_COMPONENT24, full resolution). Written
+     * and tested by the sprite pass only: it orders sprites against each
+     * other. Terrain depth is not in it -- a sprite is still hidden by terrain
+     * through the cell framebuffer's depth texture, in the fragment shader.
+     */
+    compositeDepthBuffer: WebGLRenderbuffer | null;
     /** Program for the final composite → screen blit (`post-present.frag`). */
     presentProgram: WebGLProgram | null;
 
@@ -458,6 +465,7 @@ export function builder(options: CameraOptions): CameraT {
       compositeTexture: null,
       compositeIdTexture: null,
       compositeAuxTexture: null,
+      compositeDepthBuffer: null,
       presentProgram: null,
       baseResolution: { width: 800, height: 600 }, // Default, will be updated in init()
       fullResolution: { width: 800, height: 600 }, // Default, will be updated in init()

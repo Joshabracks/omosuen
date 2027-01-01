@@ -67,6 +67,15 @@ export interface TextureMapT
    * Built automatically by setPackedFrames().
    */
   frameIndexMap: Map<number, PackedFrame>;
+
+  /**
+   * Whether any frame has a partly transparent texel (alpha that is neither
+   * discarded nor fully opaque). Set by the atlas manager when it first reads
+   * the source image; `undefined` until then, which the sprite pass treats as
+   * true. Runtime-only, not serialized. A sprite whose albedo map has none can
+   * be ordered by the depth buffer instead of sorted.
+   */
+  hasPartialAlpha?: boolean;
 }
 
 export const PROPERTY_ALLOWLIST = [
@@ -77,6 +86,7 @@ export const PROPERTY_ALLOWLIST = [
   'originalFrames',
   'packedFrames',
   'frameIndexMap',
+  'hasPartialAlpha',
 ];
 
 /**

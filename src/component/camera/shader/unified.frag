@@ -325,6 +325,7 @@ in vec2 v_screenPos;
 in vec3 v_worldNormal;
 in vec3 v_origWorldPos;
 in vec3 v_spriteGroundPos;
+in highp float v_spriteDepth;
 in float v_emission;
 flat in vec3 v_trueFaceDir;
 flat in float v_cellIgnoreFog;
@@ -1518,8 +1519,11 @@ void main() {
         // Occlusion test: discard sprite fragments behind cells (or show silhouette)
         vec2 screenUV = gl_FragCoord.xy / u_screenSize;
         vec2 fboUV = screenUV * u_fboUvScale + u_fboUvOffset;
-        float cellDepth = texture(u_depthTexture, fboUV).r;
-        if(cellDepth < gl_FragCoord.z) {
+        // Against this fragment's OWN depth (v_spriteDepth), not gl_FragCoord.z:
+        // that one is the sprite's anchor depth, constant over the quad, and
+        // exists to order sprites against each other (see unified.vert).
+        highp float cellDepth = texture(u_depthTexture, fboUV).r;
+        if(cellDepth < v_spriteDepth) {
             if(showSilhouette) {
                 vec4 silhouetteColor = spriteRecord(SPRITE_TEXEL_SILHOUETTE);
                 fragColor = silhouetteColor;

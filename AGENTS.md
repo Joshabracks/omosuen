@@ -414,6 +414,26 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   next frame. `scene-index.ts` imports the record's type only, so it stays free of the registry
   for the fog sweep's bare-`tsx` test. `test/scenes/nexus-stress-test.js` is the scene to
   measure these walks with.
+- **Every transform declares a `mobility`, and there is no default.**
+  `newComponent('transform', …)` without `mobility: 'static' | 'dynamic'` throws. `dynamic` is
+  recomputed every frame, so a direct vector write (`t.position.x = …`) is picked up. `static`
+  changes **only through the transform's own methods** (`setPosition`, `translate`,
+  `setRotation`, `rotate`, `setScale`, `scaleBy`, `setMobility`) or a whole-vector assignment
+  through the component (`t.position = v`), each of which queues one recompute; a direct write
+  to a static transform's vector fields is not picked up. `updateWorldTransforms`
+  (`transform/world.ts`) skips a subtree whose transforms are all static when nothing above it
+  was recomputed that frame; a static transform under a dynamic ancestor is recomputed every
+  frame. `transform/mobility.ts` holds the two things the pass needs, both on the **raw** nexus
+  like the structure record: the bubbled `_transformWork` flag (a dynamic first transform here
+  or below) and the queue of nexuses needing one recompute. `addComponent`, `detachFromParent`
+  and `disposeComponent` keep them right through `noteTransformAttached` /
+  `noteTransformDetached`. **Engine code that writes a transform's vectors directly must call
+  `noteTransformChanged(transform)` afterwards** (camera pan and zoom, and fog-of-war's phantom
+  refreeze, already do), or it silently does nothing on a static transform. A saved scene with
+  no `mobility` loads as `dynamic`. The `checkStaticTransforms` config option (on by default in
+  the dev bundle via the `__DEV_BUILD__` define, off in production) reports a direct write to a
+  static transform once per transform; it visits every static transform every frame, so turn it
+  off before measuring (`nexus-stress-test` does).
 - **The scene index is filled only while something reads it.** `scene-index.ts` keeps a set of
   consumer ids (`retainSceneIndex` / `releaseSceneIndex`); with none, the on-screen pass visits
   no sprite and every count reads 0. Fog-of-war retains from its `update` (past the

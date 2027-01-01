@@ -121,6 +121,7 @@ async function loadEntity(scene, file, flatten) {
 
   // The entity's transform (the aseprite importer reuses it).
   const transform = await Omosuen.newComponent('transform', {
+    mobility: 'dynamic',
     name: 'Ase Transform',
     position: new Omosuen.Vector3D(0, 0, 0),
     rotation: new Omosuen.Vector3D(0, 0, 0),
@@ -176,6 +177,7 @@ export async function createScene() {
   const cameraNexus = await Omosuen.newComponent('nexus', { name: 'Camera Nexus' });
   scene.addComponent(cameraNexus);
   const cameraTransform = await Omosuen.newComponent('transform', {
+    mobility: 'dynamic',
     name: 'Camera Transform',
     position: new Omosuen.Vector3D(-100, 60, 0),
     rotation: new Omosuen.Vector3D(0, 0, 0),

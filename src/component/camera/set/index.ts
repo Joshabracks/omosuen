@@ -1,5 +1,6 @@
 import { NexusT } from '../../nexus';
 import { TransformT } from '../../transform';
+import { noteTransformChanged } from '../../transform/mobility';
 import { castTo } from '../../types';
 import { ViewportT } from '../../viewport';
 import {
@@ -76,6 +77,7 @@ export function setZoom(camera: CameraT, zoom: number): void {
       }
       transform.position.x += rDx * cosYaw - rDz * sinYaw;
       transform.position.z += rDx * sinYaw + rDz * cosYaw;
+      noteTransformChanged(transform);
     }
   }
 

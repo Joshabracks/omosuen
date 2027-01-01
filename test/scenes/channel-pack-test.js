@@ -898,6 +898,7 @@ async function addMaterialSprite(scene, atlasManager, name, keyChannel, spriteId
 
     const nexus = await Omosuen.newComponent('nexus', { name: `${name} Nexus` }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: `${name} Transform`,
         position,
         scale: new Omosuen.Vector3D(SPRITE_SCALE, SPRITE_SCALE, SPRITE_SCALE),
@@ -947,6 +948,7 @@ export async function createScene() {
 
     const cameraNexus = await Omosuen.newComponent('nexus', { name: 'Camera Nexus' }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Camera Transform',
         // Camera height matters to the assertions, not just the framing. The
         // sprite base normal is world-up, so the specular half-vector needs a
@@ -1040,6 +1042,7 @@ export async function createScene() {
     // material assembled from constants with no grayscale files at all.
     const loaderNexus = await Omosuen.newComponent('nexus', { name: 'Loader Nexus' }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Loader Transform',
         // Off in its own depth lane, beside the probe, NOT above the showcase
         // row. door.png is 64x128, so at this scale the sprite is 256 world

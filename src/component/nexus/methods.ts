@@ -20,6 +20,10 @@ import {
   registerByName as registerNameEntry,
 } from '../component-lookup-registry';
 import { NexusT } from './data';
+import {
+  noteTransformAttached,
+  noteTransformDetached,
+} from '../transform/mobility';
 
 const RENDERABLE_TYPES = new Set<string>([
   'sprite',
@@ -105,6 +109,9 @@ function detachFromParent(component: ComponentData): void {
   if (component._hasUpdateWork !== false) {
     recomputeAndBubbleUpdateWork(old);
   }
+  // ...and their only per-frame transform work; a transform that left also
+  // changes what the rest of the old nexus's subtree inherits.
+  noteTransformDetached(old, component);
 
   // Controllers cache what they found around them. One inside a moved nexus
   // can have resolved a messenger above the old place; one left behind can
@@ -252,6 +259,9 @@ export const Nexus: NexusMethods = {
     if (component._hasUpdateWork) {
       bubbleUpdateWorkTrue(n);
     }
+    // World transforms: the new place changes what a subtree inherits, and a
+    // dynamic transform puts its ancestors on the per-frame walk.
+    noteTransformAttached(n, component);
     // See renderable-version.ts -- lets collect-renderables' per-camera cache
     // detect "did a sprite/cell-map/light get added anywhere" cheaply.
     if (RENDERABLE_TYPES.has(component.type)) {

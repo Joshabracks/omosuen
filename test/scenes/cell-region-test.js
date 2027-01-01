@@ -584,6 +584,7 @@ export async function createScene() {
 
     const cameraNexus = await Omosuen.newComponent('nexus', { name: 'Camera Nexus' }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Camera Transform',
         position: new Omosuen.Vector3D((MAP_W * CELL) / 2, CAMERA_Y, (MAP_D * CELL) / 2),
     }, cameraNexus);
@@ -659,6 +660,7 @@ export async function createScene() {
     }, scene);
     const spriteNexus = await Omosuen.newComponent('nexus', { name: 'Sprite Nexus' }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Sprite Transform',
         position: new Omosuen.Vector3D((MAP_W * CELL) / 2, CELL * 2, (MAP_D * CELL) / 2),
         scale: new Omosuen.Vector3D(2, 2, 2),

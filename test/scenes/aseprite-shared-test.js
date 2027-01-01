@@ -133,6 +133,7 @@ async function spawnUnit(scene, name, x, y) {
   const nexus = await Omosuen.newComponent('nexus', { name });
   scene.addComponent(nexus);
   const transform = await Omosuen.newComponent('transform', {
+    mobility: 'dynamic',
     name: `${name} Transform`,
     position: new Omosuen.Vector3D(x, y, 0),
     rotation: new Omosuen.Vector3D(0, 0, 0),
@@ -180,6 +181,7 @@ export async function createScene() {
   scene.addComponent(cameraNexus);
   // Framed so the whole descending diagonal of 6 units fits, centered.
   const cameraTransform = await Omosuen.newComponent('transform', {
+    mobility: 'dynamic',
     name: 'Camera Transform',
     position: new Omosuen.Vector3D(120, 90, 0),
     rotation: new Omosuen.Vector3D(0, 0, 0),

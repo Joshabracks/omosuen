@@ -9,6 +9,7 @@ import {
 } from '../types';
 import { Vector3D } from '../../math';
 import type { TransformMethods } from './methods';
+import type { TransformMobility } from './mobility';
 
 /**
  * Transform component for 3D spatial transformations.
@@ -43,6 +44,23 @@ export interface TransformT
   scale: Vector3D;
 
   /**
+   * Whether the engine must recompute this transform every frame. Required
+   * when a transform is created; there is no default.
+   *
+   * - `'dynamic'`: recomputed every frame. A direct vector write
+   *   (`t.position.x = …`) is picked up.
+   * - `'static'`: changes only through this transform's own methods
+   *   (`setPosition`, `translate`, `setRotation`, `rotate`, `setScale`,
+   *   `scaleBy`) or a whole-vector assignment (`t.position = v`), each of
+   *   which gets it recomputed once. A direct write to a vector's fields is
+   *   NOT picked up. Static means "does not change behind the engine's
+   *   back", not "never moves".
+   *
+   * Change it with `setMobility`. See `transform/mobility.ts`.
+   */
+  mobility: TransformMobility;
+
+  /**
    * Cached WORLD-space transform, composed from the ancestry chain
    * (worldPos = parentWorldPos + localPos*parentWorldScale, etc.). Derived — not
    * serialized. Refreshed once per frame by `updateWorldTransforms` (loop), before
@@ -66,6 +84,8 @@ export interface TransformT
 }
 
 export interface TransformOptions extends ComponentOptions {
+  /** Required: `'static'` or `'dynamic'`. See {@link TransformT.mobility}. */
+  mobility: TransformMobility;
   position?: Vector3D;
   rotation?: Vector3D;
   scale?: Vector3D;
@@ -75,6 +95,15 @@ export interface TransformOptions extends ComponentOptions {
  * Builder function for creating Transform components.
  */
 export function builder(options: TransformOptions): TransformT {
+  if (options.mobility !== 'static' && options.mobility !== 'dynamic') {
+    throw new Error(
+      `[transform] '${options.name}' needs a mobility option: ` +
+        `'dynamic' (recomputed every frame; direct writes like ` +
+        `t.position.x = 1 are picked up) or 'static' (recomputed only when ` +
+        `changed through its own methods such as setPosition; skipped ` +
+        `otherwise). Got ${JSON.stringify(options.mobility)}.`,
+    );
+  }
   const transform = {
     type: 'transform' as const,
     name: options.name,
@@ -85,6 +114,7 @@ export function builder(options: TransformOptions): TransformT {
     position: options.position ?? new Vector3D(0, 0, 0),
     rotation: options.rotation ?? new Vector3D(0, 0, 0),
     scale: options.scale ?? new Vector3D(1, 1, 1),
+    mobility: options.mobility,
 
     // World cache — seeded from local; overwritten by updateWorldTransforms each frame.
     worldPosition: new Vector3D(0, 0, 0),
@@ -118,6 +148,7 @@ function serialize(component: ComponentData): any {
     type: 'transform',
     name: t.name,
     unique: ComponentUnique.FALSE,
+    mobility: t.mobility,
     position: {
       _vectorType: 'Vector3D',
       x: t.position.x,
@@ -158,7 +189,7 @@ function deserialize(data: any): DeserializeResult<TransformT> {
     };
   }
 
-  const { type, name, position, rotation, scale } = data;
+  const { type, name, position, rotation, scale, mobility } = data;
 
   if (type !== 'transform') {
     errors.push({
@@ -218,9 +249,22 @@ function deserialize(data: any): DeserializeResult<TransformT> {
   const rotationVec = parseVec3(rotation, 'rotation', new Vector3D(0, 0, 0));
   const scaleVec = parseVec3(scale, 'scale', new Vector3D(1, 1, 1));
 
+  // A scene saved before `mobility` existed has none. Loading must not fail
+  // on it, so it takes the value that behaves as transforms always did.
+  let mobilityValue: TransformMobility = 'dynamic';
+  if (mobility === 'static' || mobility === 'dynamic') {
+    mobilityValue = mobility;
+  } else {
+    errors.push({
+      code: 'MISSING_MOBILITY',
+      message: `transform "${componentName}" has no valid mobility; defaulting to 'dynamic'`,
+    });
+  }
+
   return {
     component: builder({
       name: componentName,
+      mobility: mobilityValue,
       position: positionVec,
       rotation: rotationVec,
       scale: scaleVec,
@@ -241,6 +285,7 @@ export const PROPERTY_ALLOWLIST: string[] = [
   'position',
   'rotation',
   'scale',
+  'mobility',
   'worldPosition',
   'worldRotation',
   'worldScale',

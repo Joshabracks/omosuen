@@ -1,5 +1,7 @@
-import { ComponentData, ComponentMethods, castTo } from '../types';
+import { ComponentData, ComponentMethods, castTo, rawOf } from '../types';
 import { TransformT } from './data';
+import { noteMobilityChanged, noteTransformChanged } from './mobility';
+import type { TransformMobility } from './mobility';
 import { Vector3D } from '../../math';
 import { NexusT } from '../nexus';
 import { bumpRenderableVersion } from '../renderable-version';
@@ -18,6 +20,7 @@ export interface TransformMethods extends ComponentMethods {
   rotate: (transform: TransformT, dx: number, dy: number, dz: number) => void;
   getRotation: (transform: TransformT) => Vector3D;
   setScale: (transform: TransformT, x: number, y: number, z: number) => void;
+  setMobility: (transform: TransformT, mobility: TransformMobility) => void;
   scaleBy: (transform: TransformT, sx: number, sy: number, sz: number) => void;
   getScale: (transform: TransformT) => Vector3D;
   /**
@@ -155,6 +158,7 @@ export const Transform: TransformMethods = {
     transform.position.x = x;
     transform.position.y = y;
     transform.position.z = z;
+    noteTransformChanged(transform);
   },
 
   /**
@@ -164,6 +168,7 @@ export const Transform: TransformMethods = {
     transform.position.x += dx;
     transform.position.y += dy;
     transform.position.z += dz;
+    noteTransformChanged(transform);
   },
 
   /**
@@ -183,6 +188,7 @@ export const Transform: TransformMethods = {
     transform.rotation.x = x;
     transform.rotation.y = y;
     transform.rotation.z = z;
+    noteTransformChanged(transform);
   },
 
   /**
@@ -192,6 +198,7 @@ export const Transform: TransformMethods = {
     transform.rotation.x += dx;
     transform.rotation.y += dy;
     transform.rotation.z += dz;
+    noteTransformChanged(transform);
   },
 
   /**
@@ -211,6 +218,7 @@ export const Transform: TransformMethods = {
     transform.scale.x = x;
     transform.scale.y = y;
     transform.scale.z = z;
+    noteTransformChanged(transform);
   },
 
   /**
@@ -220,6 +228,24 @@ export const Transform: TransformMethods = {
     transform.scale.x *= sx;
     transform.scale.y *= sy;
     transform.scale.z *= sz;
+    noteTransformChanged(transform);
+  },
+
+  /**
+   * Changes whether the transform is recomputed every frame (`'dynamic'`) or
+   * only when changed through its methods (`'static'`). Either way it is
+   * recomputed once now.
+   */
+  setMobility(transform: TransformT, mobility: TransformMobility) {
+    if (mobility !== 'static' && mobility !== 'dynamic') {
+      console.error(
+        `[transform] setMobility: expected 'static' or 'dynamic', got ${JSON.stringify(mobility)}`,
+      );
+      return;
+    }
+    if (transform.mobility === mobility) return;
+    rawOf(transform).mobility = mobility;
+    noteMobilityChanged(transform);
   },
 
   /**

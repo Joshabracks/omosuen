@@ -217,6 +217,7 @@ async function selectAnimation(scene, file) {
     scene.addComponent(nexus);
 
     const transform = await Omosuen.newComponent('transform', {
+      mobility: 'dynamic',
       name: `Transform ${file}`,
       position: new Omosuen.Vector3D(0, 0, 0),
       rotation: new Omosuen.Vector3D(0, 0, 0),
@@ -302,6 +303,7 @@ export async function createScene() {
   const cameraNexus = await Omosuen.newComponent('nexus', { name: 'Camera Nexus' });
   scene.addComponent(cameraNexus);
   const cameraTransform = await Omosuen.newComponent('transform', {
+    mobility: 'dynamic',
     name: 'Camera Transform',
     position: new Omosuen.Vector3D(-250, 150, 0),
     rotation: new Omosuen.Vector3D(0, 0, 0),

@@ -30,7 +30,26 @@ export interface OmosuenConfig {
    * `ComponentUnique.GLOBAL`. Omit a type to use the built-in default.
    */
   componentRegistrationOverrideList?: Partial<Record<COMPONENT_TYPE, boolean>>;
+
+  /**
+   * Development check for `mobility: 'static'` transforms. Every frame it
+   * compares each static transform's position, rotation and scale with the
+   * values it was last computed from, and logs one error per transform that
+   * was changed by a direct vector write (`t.position.x = …`), which a static
+   * transform does not pick up.
+   *
+   * It visits every static transform every frame, so it costs what
+   * `'static'` saves: turn it off before measuring performance.
+   * @default true in the development bundle, false in the production bundle
+   */
+  checkStaticTransforms?: boolean;
 }
+
+declare const __DEV_BUILD__: boolean | undefined;
+
+/** Whether this is the development bundle (false under a bare test runner). */
+const isDevBuild: boolean =
+  typeof __DEV_BUILD__ !== 'undefined' && __DEV_BUILD__ === true;
 
 /**
  * Internal state for the global config
@@ -55,6 +74,15 @@ export function getComponentRegistrationOverride(
   type: COMPONENT_TYPE,
 ): boolean | undefined {
   return globalConfig.componentRegistrationOverrideList?.[type];
+}
+
+/**
+ * Whether the static-transform development check runs (see
+ * `OmosuenConfig.checkStaticTransforms`). Reads the live config directly:
+ * this is asked every frame.
+ */
+export function shouldCheckStaticTransforms(): boolean {
+  return globalConfig.checkStaticTransforms ?? isDevBuild;
 }
 
 /**

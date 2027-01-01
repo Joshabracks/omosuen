@@ -1,5 +1,6 @@
 import { NexusT } from '../../nexus';
 import { TransformT } from '../../transform';
+import { noteTransformChanged } from '../../transform/mobility';
 import { castTo } from '../../types';
 import { CameraT } from '../data';
 
@@ -65,4 +66,5 @@ export function pan(camera: CameraT, offsetX: number, offsetY: number): void {
   }
   transform.position.x += rDx * cosYaw - rDz * sinYaw;
   transform.position.z += rDx * sinYaw + rDz * cosYaw;
+  noteTransformChanged(transform);
 }

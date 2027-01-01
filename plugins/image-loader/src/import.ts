@@ -51,6 +51,11 @@ export interface AsepriteImportConfig {
   position?: Vector3D;
   /** Transform scale, if a transform must be created (default 1,1,1). */
   scale?: Vector3D;
+  /**
+   * Mobility of the transform, if one must be created (default 'dynamic').
+   * 'static' means it is only ever moved through its own methods.
+   */
+  mobility?: 'static' | 'dynamic';
   /** Optional layer-name → slot map; layers sharing a slot are mutually exclusive. */
   layerSlots?: Record<string, string>;
   /** Palette remaps by layer name, or `'*'` for every layer (see `RemapByLayer`). */
@@ -99,6 +104,7 @@ export interface AsepriteSourcesConfig {
   anchorMode?: 'center' | 'bottom-center';
   position?: Vector3D;
   scale?: Vector3D;
+  mobility?: 'static' | 'dynamic';
   /** Layer-name → slot map; layers sharing a slot are mutually exclusive. Set-level: keyed by the shared layer name, not by source. */
   layerSlots?: Record<string, string>;
   /** Palette remaps by layer name, or `'*'` for every layer. Set-level, like `layerSlots`. */
@@ -136,6 +142,7 @@ export async function importAseprite(
       anchorMode: config.anchorMode,
       position: config.position,
       scale: config.scale,
+      mobility: config.mobility,
       layerSlots: config.layerSlots,
       remap: config.remap,
     },
@@ -195,6 +202,7 @@ export async function importAsepriteSources(
     anchorMode: config.anchorMode,
     position: config.position,
     scale: config.scale,
+    mobility: config.mobility,
     layerSlots: config.layerSlots,
     remap: config.remap,
   });

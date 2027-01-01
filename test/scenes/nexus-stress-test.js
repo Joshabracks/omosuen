@@ -18,6 +18,12 @@
  *   work     fraction of entities carrying a `timer`, a
  *            component with an `update()`                  (default 0)
  *   spawn    entities created AND disposed per frame       (default 0)
+ *   static   1 = every entity that is not moved gets a
+ *            `mobility: 'static'` transform                (default 0)
+ *   check    1 = leave the engine's static-transform
+ *            development check on. It visits every static
+ *            transform every frame, so timings with it on
+ *            are not what a production build does          (default 0)
  *
  * e.g. http://localhost:3000/?n=50000&sprites=4&moving=0.1&spawn=20
  *
@@ -45,6 +51,8 @@ function readConfig() {
         moving: num('moving', 0),
         work: num('work', 0),
         spawn: num('spawn', 0),
+        static: num('static', 0),
+        check: num('check', 0),
         ...(window.nexusStressConfig || {}),
     };
 }
@@ -115,13 +123,16 @@ Omosuen.registerHtmlConstructor('nexusStressTest', () => `
 Omosuen.registerBinding('backToMenuFromNexusStress', async () => {
     if (state) state.stopped = true;
     Omosuen.setProfilingEnabled(false);
+    // Back to the bundle's default for the other scenes.
+    Omosuen.setConfig({ checkStaticTransforms: undefined });
     await Omosuen.switchScene('main-menu');
 });
 
-async function createEntity(parent, index, config) {
+async function createEntity(parent, index, config, moves = false) {
     const cols = Math.ceil(Math.sqrt(config.n));
     const nexus = await Omosuen.newComponent('nexus', { name: `E${index}` }, parent);
     const transform = await Omosuen.newComponent('transform', {
+        mobility: config.static && !moves ? 'static' : 'dynamic',
         name: `E${index} T`,
         position: new Omosuen.Vector3D(
             (index % cols) * SPACING,
@@ -250,6 +261,7 @@ export async function createScene() {
     const centre = (cols * SPACING) / 2;
     const cameraNexus = await Omosuen.newComponent('nexus', { name: 'Stress Camera Nexus' }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Camera Transform',
         position: new Omosuen.Vector3D(centre, 80, centre),
     }, cameraNexus);
@@ -286,6 +298,10 @@ export async function createScene() {
         updateOverride: 'nexusStressDrive',
     }, scene);
 
+    // Off unless asked for: the check walks every static transform each frame,
+    // which is the very cost this scene measures the absence of.
+    Omosuen.setConfig({ checkStaticTransforms: config.check > 0 });
+
     const entities = await Omosuen.newComponent('nexus', { name: 'Entities' }, scene);
     s.churnGroup = await Omosuen.newComponent('nexus', { name: 'Churn' }, entities);
 
@@ -296,7 +312,7 @@ export async function createScene() {
         if (i % config.group === 0) {
             group = await Omosuen.newComponent('nexus', { name: `Group ${i / config.group}` }, entities);
         }
-        const entity = await createEntity(group, i, config);
+        const entity = await createEntity(group, i, config, i < movingCount);
         if (i < movingCount) s.movers.push(entity.transform);
         if (workEvery > 0 && i % workEvery === 0) {
             await Omosuen.newComponent('timer', { name: `E${i} Timer` }, entity.nexus);

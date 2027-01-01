@@ -68,6 +68,7 @@ export interface AsepriteSessionConfig {
   anchorMode?: 'center' | 'bottom-center';
   position?: Vector3D;
   scale?: Vector3D;
+  mobility?: 'static' | 'dynamic';
   layerSlots?: Record<string, string>;
   /** Palette remaps by layer name (or `'*'` for every layer); see {@link RemapByLayer}. */
   remap?: RemapByLayer;
@@ -701,13 +702,20 @@ export function resolveAnchor(
 async function ensureTransform(
   parent: any,
   name: string,
-  config: { position?: Vector3D; scale?: Vector3D },
+  config: {
+    position?: Vector3D;
+    scale?: Vector3D;
+    mobility?: 'static' | 'dynamic';
+  },
 ): Promise<void> {
   if (!parent.getComponentByType('transform', false)) {
     await newComponent(
       'transform',
       {
         name: `${name} Transform`,
+        // The loader cannot know how the game moves its entity, so it takes
+        // the value that is always correct unless told otherwise.
+        mobility: config.mobility ?? 'dynamic',
         position: config.position ?? new Vector3D(0, 0, 0),
         scale: config.scale ?? new Vector3D(1, 1, 1),
       },

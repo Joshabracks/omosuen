@@ -774,6 +774,7 @@ export async function createScene() {
     // Camera transform (centered on the hand-authored structure)
     // Standard isometric projection (top-down, 30-degree angles)
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Camera Transform',
         position: new Omosuen.Vector3D(320, 80, 320), // centered on the hand-authored structure
         rotation: new Omosuen.Vector3D(0, 0, 0),
@@ -1284,6 +1285,7 @@ export async function createScene() {
         name: 'Point Light Nexus',
     }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Point Light Transform',
         position: new Omosuen.Vector3D(320, 80, 320),
     }, pointLightNexus);
@@ -1333,6 +1335,7 @@ export async function createScene() {
         name: 'Spot Light Nexus',
     }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Spot Light Transform',
         position: new Omosuen.Vector3D(608, 60, 608),
     }, spotLightNexus);
@@ -1366,6 +1369,7 @@ export async function createScene() {
         }, scene);
 
         await Omosuen.newComponent('transform', {
+            mobility: 'dynamic',
             name: `${name} Transform`,
             position: new Omosuen.Vector3D(worldPos.x, worldPos.y, worldPos.z),
         }, nexus);
@@ -1592,6 +1596,7 @@ export async function createScene() {
         name: 'Fire Nexus',
     }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Fire Transform',
         position: cellMap.cellToWorldCoordinates(new Omosuen.Vector3D(9, SURFACE_Y, 9)),
     }, fireNexus);

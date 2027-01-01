@@ -156,6 +156,7 @@ import {
   rawOf,
 } from './types';
 import type { NexusT } from './nexus/data';
+import { noteTransformDetached } from './transform/mobility';
 import {
   unregisterByType,
   unregisterByName,
@@ -428,6 +429,8 @@ export function disposeComponent(
     if (component._hasUpdateWork !== false) {
       recomputeAndBubbleUpdateWork(parentNexus);
     }
+    // Same for per-frame transform work (see transform/mobility.ts).
+    noteTransformDetached(parentNexus, component);
   }
 }
 

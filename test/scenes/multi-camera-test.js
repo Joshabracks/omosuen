@@ -113,6 +113,7 @@ async function makeCamera(scene, name, viewportName, offsetX, region) {
 
   const cameraNexus = await Omosuen.newComponent('nexus', { name: `${name} Nexus` }, scene);
   await Omosuen.newComponent('transform', {
+    mobility: 'dynamic',
     name: `${name} Transform`,
     position: new Omosuen.Vector3D(region.x, region.y, region.z),
   }, cameraNexus);
@@ -127,6 +128,7 @@ async function makeCamera(scene, name, viewportName, offsetX, region) {
 async function makeEntity(scene, name, region) {
   const nexus = await Omosuen.newComponent('nexus', { name: `${name} Nexus` }, scene);
   const transform = await Omosuen.newComponent('transform', {
+    mobility: 'dynamic',
     name: `${name} Transform`,
     position: new Omosuen.Vector3D(region.x, region.y, region.z),
     scale: new Omosuen.Vector3D(3, 3, 3),

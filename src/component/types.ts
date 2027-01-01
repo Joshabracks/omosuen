@@ -4,6 +4,10 @@ import { queueInitComponent, attachReady } from '../loop/init';
 import { Nexus, NexusT } from './nexus';
 import { bumpRenderableVersion } from './renderable-version';
 import { invalidateNexusStructure } from './nexus/structure';
+import {
+  noteMobilityChanged,
+  noteTransformChanged,
+} from './transform/mobility';
 
 /**
  * Registry mapping raw component objects to their Proxy wrappers.
@@ -514,6 +518,31 @@ export function wrapInProxy(component: ComponentData): ComponentData {
         c[prop] = value;
         if (changed) bumpRenderableVersion('sprite');
         return true;
+      }
+      // A transform's vector replaced whole (`t.position = v`), or its
+      // mobility assigned directly: a static transform is only recomputed
+      // when told, and this is the one write to it the Proxy can see.
+      if (c.type === 'transform') {
+        if (prop === 'position' || prop === 'rotation' || prop === 'scale') {
+          // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+          // @ts-expect-error
+          c[prop] = value;
+          noteTransformChanged(c);
+          return true;
+        }
+        if (prop === 'mobility') {
+          if (value !== 'static' && value !== 'dynamic') {
+            console.error(
+              `[transform] mobility must be 'static' or 'dynamic', got ${JSON.stringify(value)}`,
+            );
+            return true;
+          }
+          // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+          // @ts-expect-error
+          c[prop] = value;
+          noteMobilityChanged(c);
+          return true;
+        }
       }
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-expect-error

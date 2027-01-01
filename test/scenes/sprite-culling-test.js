@@ -292,6 +292,7 @@ export async function createScene() {
         name: 'Culling Test Camera Nexus',
     }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Camera Transform',
         position: new Omosuen.Vector3D(mapCenterX, 80, mapCenterZ),
         rotation: new Omosuen.Vector3D(0, 0, 0),
@@ -493,6 +494,7 @@ export async function createScene() {
                 name: `Tree ${tx}_${tz}`,
             }, scene);
             await Omosuen.newComponent('transform', {
+                mobility: 'dynamic',
                 name: `Tree ${tx}_${tz} Transform`,
                 position: worldPos,
             }, treeNexus);

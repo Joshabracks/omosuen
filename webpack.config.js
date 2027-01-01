@@ -63,6 +63,7 @@ export default (env) => {
     plugins: [
       new webpack.DefinePlugin({
         __ENGINE_VERSION__: JSON.stringify(pkg.version),
+        __DEV_BUILD__: JSON.stringify(isDevelopment),
         __RENDER_WASM_BASE64__: JSON.stringify(renderWasmBase64),
         __AUDIO_WORKLET_SCRIPT__: JSON.stringify(audioWorkletScript),
       }),

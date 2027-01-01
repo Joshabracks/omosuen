@@ -268,6 +268,7 @@ async function stepFog() {
         }, sceneRoot);
         const scout = await Omosuen.newComponent('nexus', { name: 'Scout' }, sceneRoot);
         scoutTransform = await Omosuen.newComponent('transform', {
+            mobility: 'dynamic',
             name: 'Scout Transform',
             position: new Omosuen.Vector3D(SCOUT_SPOTS[0].x, SCOUT_SPOTS[0].y, SCOUT_SPOTS[0].z),
         }, scout);
@@ -300,6 +301,7 @@ async function toggleLamp() {
     }
     lampNexus = await Omosuen.newComponent('nexus', { name: 'Lamp' }, sceneRoot);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Lamp Transform',
         position: new Omosuen.Vector3D(LIT_SPOT.x, LIT_SPOT.y + 24, LIT_SPOT.z),
     }, lampNexus);
@@ -335,6 +337,7 @@ async function spawnOneShot() {
     const n = ++oneShots;
     const nexus = await Omosuen.newComponent('nexus', { name: `OneShot${n}` }, sceneRoot);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: `OneShot${n} Transform`,
         position: new Omosuen.Vector3D(13.5 * CELL, GROUND_TOP + 4, 5.5 * CELL),
     }, nexus);
@@ -506,6 +509,7 @@ export async function createScene() {
 
     const cameraNexus = await Omosuen.newComponent('nexus', { name: 'Camera Nexus' }, scene);
     cameraTransform = await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Camera Transform',
         position: new Omosuen.Vector3D(CAMERA_HOME.x, CAMERA_HOME.y, CAMERA_HOME.z),
     }, cameraNexus);
@@ -572,6 +576,7 @@ export async function createScene() {
     // local-space aura that travels with it.
     const mover = await Omosuen.newComponent('nexus', { name: 'Mover' }, scene);
     moverTransform = await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Mover Transform',
         position: new Omosuen.Vector3D(MOVER_CENTRE.x, MOVER_CENTRE.y, MOVER_CENTRE.z),
     }, mover);
@@ -587,6 +592,7 @@ export async function createScene() {
     // do not.
     const fountainA = await Omosuen.newComponent('nexus', { name: 'Fountain A' }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Fountain A Transform',
         position: new Omosuen.Vector3D(FOUNTAIN_A.x, FOUNTAIN_A.y, FOUNTAIN_A.z),
     }, fountainA);
@@ -597,6 +603,7 @@ export async function createScene() {
     slowNexus = await Omosuen.newComponent('nexus', { name: 'Fountain B' }, scene);
     slowDial = await Omosuen.newComponent('speed-dial', { name: 'Fountain B Dial', speed: 1 }, slowNexus);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Fountain B Transform',
         position: new Omosuen.Vector3D(FOUNTAIN_B.x, FOUNTAIN_B.y, FOUNTAIN_B.z),
     }, slowNexus);
@@ -609,6 +616,7 @@ export async function createScene() {
     // the blue.
     const pillar = await Omosuen.newComponent('nexus', { name: 'Pillar' }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Pillar Transform',
         position: new Omosuen.Vector3D(PILLAR.x, PILLAR.y, PILLAR.z),
         scale: new Omosuen.Vector3D(3, 3, 1),

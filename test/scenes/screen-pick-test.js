@@ -111,6 +111,7 @@ async function makeObjectSprite(scene, name, frame, gx, gz, anchorY) {
   const groundTop = 1 * CELL_H;
   const nexus = await Omosuen.newComponent('nexus', { name: `${name} Nexus` }, scene);
   await Omosuen.newComponent('transform', {
+    mobility: 'dynamic',
     name: `${name} Transform`,
     position: new Omosuen.Vector3D((gx + 0.5) * CELL_W, groundTop, (gz + 0.5) * CELL_D),
     scale: new Omosuen.Vector3D(3, 3, 3),
@@ -128,6 +129,7 @@ async function makeObjectSprite(scene, name, frame, gx, gz, anchorY) {
 async function makeCollider(scene, name, type, x, y, z, opts) {
   const nexus = await Omosuen.newComponent('nexus', { name: `${name} Nexus` }, scene);
   await Omosuen.newComponent('transform', {
+    mobility: 'dynamic',
     name: `${name} Transform`,
     position: new Omosuen.Vector3D(x, y, z),
   }, nexus);
@@ -178,6 +180,7 @@ export async function createScene() {
   // Camera focused on the map center.
   const cameraNexus = await Omosuen.newComponent('nexus', { name: 'Camera Nexus' }, scene);
   await Omosuen.newComponent('transform', {
+    mobility: 'dynamic',
     name: 'Camera Transform',
     position: new Omosuen.Vector3D((MAP_W * CELL_W) / 2, 4 * CELL_H, (MAP_DEPTH * CELL_D) / 2),
   }, cameraNexus);
@@ -235,6 +238,7 @@ export async function createScene() {
   // TREE pointer: snaps to the hovered tile to verify screen→map coords.
   const treeNexus = await Omosuen.newComponent('nexus', { name: 'Tree Pointer Nexus' }, scene);
   const treeTransform = await Omosuen.newComponent('transform', {
+    mobility: 'dynamic',
     name: 'Tree Pointer Transform',
     position: new Omosuen.Vector3D((MAP_W / 2) * CELL_W, CELL_H, (MAP_DEPTH / 2) * CELL_D),
     scale: new Omosuen.Vector3D(2.5, 2.5, 2.5),

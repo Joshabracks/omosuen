@@ -36,6 +36,7 @@ import type { DecalLook } from '../decal-manager/presentation';
 import type { SpriteT, SpriteOptions } from '../sprite/data';
 import { clonePaletteRemap } from '../sprite/palette';
 import type { TransformT, TransformOptions } from '../transform/data';
+import { noteTransformChanged } from '../transform/mobility';
 import type { VisionSourceT } from '../vision-source/data';
 import type { VisibilityVolumeT } from '../visibility-volume/data';
 import { computeSolidityMap } from '../camera/render/visibility-mask';
@@ -458,6 +459,8 @@ function freezePhantomTo(
       nowScale.y,
       nowScale.z,
     );
+    // The phantom's transform is static (it is a frozen stand-in).
+    noteTransformChanged(entry.phantomTransform);
   }
   // Animation only ever writes `frame` (see animation-controller), so this is
   // all that can have gone stale visually.
@@ -554,6 +557,8 @@ async function spawnPhantomNexus(
   const s = transform.worldScale;
   const transformOptions: TransformOptions = {
     name: `${sprite.name}-fow-phantom-transform`,
+    // A frozen stand-in: it moves only when refrozen (`freezePhantomTo`).
+    mobility: 'static',
     position: new Vector3D(p.x, p.y, p.z),
     rotation: new Vector3D(0, transform.worldRotation.y, 0),
     scale: new Vector3D(s.x, s.y, s.z),
@@ -1031,6 +1036,7 @@ async function restorePhantom(
   const [px, py, pz] = snap.position;
   const transformOptions: TransformOptions = {
     name: `${label}-fow-phantom-transform`,
+    mobility: 'static',
     position: new Vector3D(px, py, pz),
     rotation: new Vector3D(0, snap.rotationY, 0),
     scale: new Vector3D(snap.scale[0], snap.scale[1], snap.scale[2]),

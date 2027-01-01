@@ -90,6 +90,7 @@
       const nexus = await O.newComponent('nexus', { name });
       scene.addComponent(nexus);
       nexus.addComponent(await O.newComponent('transform', {
+        mobility: 'dynamic',
         name: `${name} Transform`, position: new O.Vector3D(x, 0, 0),
         rotation: new O.Vector3D(0, 0, 0), scale: new O.Vector3D(3, 3, 3),
       }));

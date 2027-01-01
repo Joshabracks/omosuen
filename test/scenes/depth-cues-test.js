@@ -206,6 +206,7 @@ export async function createScene() {
     // Focus the camera on the map's center so it sits centered in the viewport.
     const cameraNexus = await Omosuen.newComponent('nexus', { name: 'Camera Nexus' }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Camera Transform',
         position: new Omosuen.Vector3D((MAP_W * CELL_W) / 2, 5 * CELL_H, (MAP_DEPTH * CELL_D) / 2),
     }, cameraNexus);

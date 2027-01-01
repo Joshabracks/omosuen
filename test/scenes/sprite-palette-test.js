@@ -34,6 +34,7 @@ export async function createScene() {
   const cameraNexus = await Omosuen.newComponent('nexus', { name: 'Camera Nexus' });
   scene.addComponent(cameraNexus);
   cameraNexus.addComponent(await Omosuen.newComponent('transform', {
+    mobility: 'dynamic',
     name: 'Camera Transform',
     position: new Omosuen.Vector3D(0, 60, 0),
     rotation: new Omosuen.Vector3D(0, 0, 0),

@@ -881,6 +881,7 @@ async function addSprite(scene, name, shaderId, position, opacity, scale, textur
     // 16x16 — without a scale they land at a handful of pixels on screen.
     const s = scale ?? 4;
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: `${name} Transform`,
         position,
         scale: new Omosuen.Vector3D(s, s, s),
@@ -935,6 +936,7 @@ export async function createScene() {
 
     const cameraNexus = await Omosuen.newComponent('nexus', { name: 'Camera Nexus' }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Camera Transform',
         position: new Omosuen.Vector3D((MAP_W * CELL) / 2, 2 * CELL, (MAP_D * CELL) / 2),
     }, cameraNexus);
@@ -1015,6 +1017,7 @@ export async function createScene() {
     // would break the scene's determinism.
     const visionNexus = await Omosuen.newComponent('nexus', { name: 'Vision Nexus' }, scene);
     await Omosuen.newComponent('transform', {
+        mobility: 'dynamic',
         name: 'Vision Transform',
         position: new Omosuen.Vector3D(mid, surface, mid),
     }, visionNexus);

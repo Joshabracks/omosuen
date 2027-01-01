@@ -27,6 +27,7 @@ import {
   beginSceneIndex,
   endSceneIndex,
   indexNexusComponents,
+  isSceneIndexWanted,
 } from '../scene-index';
 import { structureOf } from '../nexus/structure';
 import { rawOf } from '../types';
@@ -185,14 +186,15 @@ export function isWorldPointOnScreen(
  * each run their own recursive `getComponentsByType` get the result of this
  * one walk instead.
  */
-function walkOnScreen(raw: NexusT): void {
+function walkOnScreen(raw: NexusT, index: boolean): void {
   const structure = structureOf(raw);
 
   if (
-    structure.sprites !== null ||
-    structure.visionSources !== null ||
-    structure.visibilityVolumes !== null ||
-    structure.cellMaps !== null
+    index &&
+    (structure.sprites !== null ||
+      structure.visionSources !== null ||
+      structure.visibilityVolumes !== null ||
+      structure.cellMaps !== null)
   ) {
     indexNexusComponents(structure);
   }
@@ -201,13 +203,16 @@ function walkOnScreen(raw: NexusT): void {
 
   const children = structure.nexuses;
   for (let i = 0; i < children.length; i++) {
-    walkOnScreen(children[i]);
+    walkOnScreen(children[i], index);
   }
 }
 
 export function updateOnScreenFlags(root: NexusT): void {
   resolveActiveCameras(root);
+  // The scene index is filled only while something reads it (fog-of-war);
+  // otherwise its counts are left at zero and no sprite is visited.
+  const index = isSceneIndexWanted();
   beginSceneIndex();
-  walkOnScreen(rawOf(root));
-  endSceneIndex();
+  walkOnScreen(rawOf(root), index);
+  if (index) endSceneIndex();
 }

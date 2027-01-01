@@ -28,6 +28,8 @@
  *   allocates nothing per frame. **Read `count` / `visionSourceCount` /
  *   `cellMapCount`, never `.length`** -- entries past the count are stale
  *   references from a previous, larger frame.
+ * - The index is filled only while it has a consumer (`retainSceneIndex`).
+ *   Without one every count reads 0.
  */
 
 import type { NexusT } from './nexus/data';
@@ -74,6 +76,32 @@ export const sceneIndex = {
    */
   generation: 0,
 };
+
+/**
+ * Who reads the index, by component id. The walk that fills it visits every
+ * sprite in the scene every frame, so it is only worth running while someone
+ * is going to read the result: with no consumer the index is left empty.
+ */
+const consumers = new Set<number>();
+
+/**
+ * Declares a reader of the index. Idempotent, so a consumer may call it every
+ * frame from its `update`. The index is filled from the next on-screen pass
+ * on, which is the same one-frame lag a consumer's `update` always had.
+ */
+export function retainSceneIndex(consumerId: number): void {
+  consumers.add(consumerId);
+}
+
+/** Withdraws a reader. Call from the consumer's `dispose`. */
+export function releaseSceneIndex(consumerId: number): void {
+  consumers.delete(consumerId);
+}
+
+/** Whether anything reads the index this frame. */
+export function isSceneIndexWanted(): boolean {
+  return consumers.size > 0;
+}
 
 /** Resets the counts. Retains the backing arrays for reuse. */
 export function beginSceneIndex(): void {

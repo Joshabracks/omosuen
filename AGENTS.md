@@ -414,6 +414,11 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   next frame. `scene-index.ts` imports the record's type only, so it stays free of the registry
   for the fog sweep's bare-`tsx` test. `test/scenes/nexus-stress-test.js` is the scene to
   measure these walks with.
+- **The scene index is filled only while something reads it.** `scene-index.ts` keeps a set of
+  consumer ids (`retainSceneIndex` / `releaseSceneIndex`); with none, the on-screen pass visits
+  no sprite and every count reads 0. Fog-of-war retains from its `update` (past the
+  `memory: 'none'` bail) and releases in `dispose`. A new reader of `sceneIndex` must retain
+  it, or it will read an empty index in a scene without fog-of-war.
 - **`_hasUpdateWork` follows the method registry.** Registering or unregistering a component
   type's `update` after instances exist bumps `updateWorkEpoch` (`types.ts`); the next
   `updateScene` recomputes the scene's flags once and `addComponent` recomputes a subtree

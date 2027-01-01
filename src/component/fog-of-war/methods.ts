@@ -8,7 +8,11 @@ import {
 import { FogOfWarT, FogOfWarStyle } from './data';
 import { Vector2D, Vector3D, Vector4D } from '../../math';
 import { getActiveScene } from '../../scene';
-import { sceneIndex } from '../scene-index';
+import {
+  releaseSceneIndex,
+  retainSceneIndex,
+  sceneIndex,
+} from '../scene-index';
 import type { NexusT } from '../nexus/data';
 import type { CellMapT } from '../cell-map/data';
 import { CellMap } from '../cell-map/methods';
@@ -1502,11 +1506,16 @@ export const FogOfWar: FogOfWarMethods = {
     // `'unseen'` sprites while nothing advances them off `'unseen'` is what
     // made every sprite in a vision-source-only scene disappear.
     if (fow.memory === 'none') {
+      if (fow.id !== undefined) releaseSceneIndex(fow.id);
       setCellObservationPredicate(null);
       setDecalObservationPredicate(null);
       observationContext = null;
       return;
     }
+
+    // The sweep below reads the shared scene index, which is filled only
+    // while it has a reader. Idempotent; released in `dispose`.
+    if (fow.id !== undefined) retainSceneIndex(fow.id);
 
     // Installed here rather than at module load so a scene with no
     // fog-of-war component never defers terrain writes. Idempotent, and
@@ -1735,6 +1744,7 @@ export const FogOfWar: FogOfWarMethods = {
   dispose: (component: ComponentData): void => {
     const fow = component as FogOfWarT;
     fow._disposed = true;
+    if (fow.id !== undefined) releaseSceneIndex(fow.id);
     // Stop deferring terrain writes, and reveal anything currently hidden --
     // with fog gone there is nothing to hide it from, and leaving the overlay
     // in place would freeze that terrain's appearance permanently.

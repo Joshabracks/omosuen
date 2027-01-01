@@ -150,6 +150,11 @@ import type {
   ComponentMethods,
   ComponentSerializer,
 } from './types';
+import {
+  noteUpdateMethodChanged,
+  recomputeAndBubbleUpdateWork,
+  rawOf,
+} from './types';
 import type { NexusT } from './nexus/data';
 import {
   unregisterByType,
@@ -333,6 +338,7 @@ export function registerMethod(
   }
   MethodRegistry[type][key] = func;
   invalidateMethodCache();
+  if (key === 'update') noteUpdateMethodChanged();
 }
 
 /**
@@ -358,6 +364,7 @@ export function unregisterMethod(
   }
   delete MethodRegistry[type][key];
   invalidateMethodCache();
+  if (key === 'update') noteUpdateMethodChanged();
 }
 
 /**
@@ -373,8 +380,15 @@ export function unregisterMethod(
  * against that parent keeps finding the disposed husk indefinitely.
  *
  * @param component - The component to dispose
+ * @param parentTornDown - True only from `Nexus.dispose`'s own cascade: the
+ *   parent is clearing its whole `components` array right after, so removing
+ *   each child from it one at a time (and re-evaluating the parent's update
+ *   work each time) is wasted work that made a large teardown quadratic.
  */
-export function disposeComponent(component: ComponentData): void {
+export function disposeComponent(
+  component: ComponentData,
+  parentTornDown = false,
+): void {
   if (component.updateOverride) {
     unregisterMethod(component.type, component.updateOverride);
     component.updateOverride = undefined;
@@ -390,11 +404,30 @@ export function disposeComponent(component: ComponentData): void {
   unregisterByType(component);
   unregisterByName(component);
 
-  if (component.parent && component.parent.type === 'nexus') {
+  if (
+    !parentTornDown &&
+    component.parent &&
+    component.parent.type === 'nexus'
+  ) {
     const parentNexus = component.parent as unknown as NexusT;
-    parentNexus.components = parentNexus.components.filter(
-      (c) => c !== component,
-    );
+    // Removed in place (no copy of every sibling per disposal), keeping the
+    // order of the rest: sprite layering reads it. The array holds whatever
+    // reference was added, normally the Proxy, while `component` can be
+    // either form -- so compare raw objects.
+    const siblings = parentNexus.components;
+    const raw = rawOf(component);
+    for (let i = 0; i < siblings.length; i++) {
+      if (rawOf(siblings[i]) === raw) {
+        siblings.splice(i, 1);
+        break;
+      }
+    }
+    // The ancestors may have just lost their only update work. Without this
+    // a nexus whose last working child was disposed stayed on the update
+    // walk for good.
+    if (component._hasUpdateWork !== false) {
+      recomputeAndBubbleUpdateWork(parentNexus);
+    }
   }
 }
 

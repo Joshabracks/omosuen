@@ -7,6 +7,7 @@ import type { DecalSet } from '../../decal-manager/records';
 import { particleSetOf } from '../../particle-manager/records';
 import type { ParticleSet } from '../../particle-manager/records';
 import { NexusT } from '../../nexus';
+import { structureOf } from '../../nexus/structure';
 import { SpriteT } from '../../sprite';
 import { TransformT } from '../../transform';
 import { ComponentData, castTo, rawOf } from '../../types';
@@ -103,20 +104,43 @@ function resolveSpriteDrawData(sprites: SpriteT[], out: SpriteDrawData): void {
       transform = null;
       selfLit = false;
       if (parent && parent.type === 'nexus') {
-        const components = (parent as NexusT).components;
-        for (let j = 0; j < components.length; j++) {
-          const type = components[j].type;
-          if (type === 'transform') {
-            if (!transform) transform = rawOf(components[j]) as TransformT;
-          } else if (type === 'vision-source') {
-            selfLit = true;
-          }
-        }
+        // Both answers are already in the nexus's structure record.
+        const structure = structureOf(parent as NexusT);
+        transform = structure.transform;
+        selfLit = structure.visionSources !== null;
       }
     }
     out.transforms[i] = transform;
     out.selfLit[i] = selfLit;
   }
+}
+
+/**
+ * Every visible sprite under `nexus` (a RAW nexus), appended to `out` as the
+ * Proxy references the tree holds.
+ *
+ * Same order as `getComponentsByType('sprite', true)`, which the per-entity
+ * layer sort below relies on: a nexus's own sprites first, in `components`
+ * order, then each child nexus in turn. What differs is the cost. This runs
+ * again on every sprite add, removal and `visible` toggle, so for a game that
+ * spawns steadily it runs every frame -- and the generic query reads every
+ * component of every nexus through its Proxy and builds an array per subtree.
+ * Here each nexus's sprites are already listed in its structure record
+ * (`nexus/structure.ts`), so a nexus costs a few raw field reads.
+ */
+function collectVisibleSprites(nexus: NexusT, out: SpriteT[]): SpriteT[] {
+  const structure = structureOf(nexus);
+  const sprites = structure.sprites;
+  if (sprites !== null) {
+    for (let i = 0; i < sprites.length; i++) {
+      if (rawOf(sprites[i]).visible !== false) out.push(sprites[i]);
+    }
+  }
+  const children = structure.nexuses;
+  for (let i = 0; i < children.length; i++) {
+    collectVisibleSprites(children[i], out);
+  }
+  return out;
 }
 
 /**
@@ -170,11 +194,7 @@ export function collectRenderables(camera: CameraT): Renderables {
   const sprites =
     cached && cached.spriteVersion === spriteVersion
       ? cached.sprites
-      : segmentedRenderOrderSort(
-          (sceneRoot.getComponentsByType('sprite', true) as SpriteT[]).filter(
-            (s) => s.visible !== false,
-          ),
-        );
+      : segmentedRenderOrderSort(collectVisibleSprites(rawOf(sceneRoot), []));
 
   // Recursively collect all cell maps from the scene root, unless nothing of
   // type cell-map has changed since this camera last collected them.

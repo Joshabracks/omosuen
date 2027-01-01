@@ -25,6 +25,7 @@ export {
 // ============================================================================
 export {
   queueInit,
+  queueInitComponent,
   processInitQueue,
   isInitializing,
   clearInitQueue,

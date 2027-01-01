@@ -4,6 +4,8 @@ import {
   ComponentUnique,
   bubbleUpdateWorkTrue,
   recomputeAndBubbleUpdateWork,
+  recomputeSubtreeUpdateWork,
+  getUpdateWorkEpoch,
   rawOf,
 } from '../types';
 import type { AnimationControllerT } from '../animation-controller/data';
@@ -241,6 +243,12 @@ export const Nexus: NexusMethods = {
     // own construction time (wrapInProxy) -- if it has work, its new
     // ancestors need to reflect that too. If it doesn't, adding it can't
     // change any ancestor's aggregate, so nothing to do.
+    // (Unless a type's `update` was registered or unregistered late, which
+    // can have happened after this component -- or the subtree it brings --
+    // was built: then its flags are recomputed here. See `updateWorkEpoch`.)
+    if (getUpdateWorkEpoch() !== 0) {
+      recomputeSubtreeUpdateWork(component);
+    }
     if (component._hasUpdateWork) {
       bubbleUpdateWorkTrue(n);
     }
@@ -519,12 +527,11 @@ export const Nexus: NexusMethods = {
     // disposeComponent (not a direct MethodRegistry[c.type].dispose(c) call)
     // so every disposal path -- including this whole-subtree cascade --
     // consistently cleans up the lookup registries (component-lookup-registry.ts)
-    // too. disposeComponent's own parent-array removal is redundant here
-    // (n.components is wiped wholesale right below regardless), an accepted
-    // O(n^2) cost during large-subtree teardown in exchange for one
-    // universal disposal choke point instead of a per-type hook.
+    // too. `true` tells it to skip its own parent-array removal, which is
+    // redundant here (n.components is wiped wholesale right below) and made
+    // a large teardown quadratic.
     n.components.forEach((c) => {
-      disposeComponent(c);
+      disposeComponent(c, true);
     });
 
     // Unregister script methods if this nexus had a script

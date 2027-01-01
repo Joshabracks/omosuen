@@ -42,7 +42,7 @@ import {
   setComponentCount,
   wrapInProxy,
 } from '../component/types';
-import { queueInit } from '../loop/init';
+import { queueInitComponent } from '../loop/init';
 import { registerMethod, getPluginSerializer } from '../component/registry';
 
 /**
@@ -421,9 +421,7 @@ export async function deserializeComponentRecursive(
 
       // Wrap in proxy BEFORE adding children so child.parent = proxy
       const proxy = wrapInProxy(nexusComp);
-      if (nexusComp.id !== undefined) {
-        queueInit(nexusComp.id);
-      }
+      queueInitComponent(proxy);
 
       // Recursively deserialize children. Collect ALL their errors — even
       // errors from children whose own component could not be constructed.
@@ -494,9 +492,7 @@ export async function deserializeComponentRecursive(
     const proxy = wrapInProxy(component);
 
     // Queue for initialization (viewport creates canvas, camera sets up GL, etc.)
-    if (component.id !== undefined) {
-      queueInit(component.id);
-    }
+    queueInitComponent(proxy);
 
     return { component: proxy, errors };
   } catch (error) {

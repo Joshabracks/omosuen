@@ -17,9 +17,8 @@
  * ## Contract
  *
  * - Entries hold the same PROXY references the scene tree holds, not raw
- *   targets. Component identity is load-bearing (`disposeComponent` detaches
- *   by `c !== component`), so an unwrapped target handed to an engine API
- *   would silently fail to detach.
+ *   targets: they are handed to component methods and engine APIs, which
+ *   expect what `newComponent` returned.
  * - A sprite entry exists only if its parent nexus also has a transform --
  *   there is nothing useful a positional consumer can do without one.
  * - Nothing is filtered by `_disposed`, matching `getComponentsByType`'s
@@ -31,8 +30,8 @@
  *   references from a previous, larger frame.
  */
 
-import type { ComponentData } from './types';
 import type { NexusT } from './nexus/data';
+import type { NexusStructure } from './nexus/structure';
 import type { TransformT } from './transform/data';
 import type { SpriteT } from './sprite/data';
 import type { VisionSourceT } from './vision-source/data';
@@ -120,53 +119,52 @@ export function endSceneIndex(): void {
 }
 
 /**
- * Scans one nexus's components, recording every sprite in it along with that
- * nexus's first transform and first vision-source.
+ * Publishes one nexus's sprites, vision-sources, visibility-volumes and
+ * cell-maps into the index, from the nexus's cached structure record (see
+ * `nexus/structure.ts`) -- so a nexus that holds none of them costs a few
+ * field reads, and none of it scans `components`.
  *
- * Two passes over `comps` rather than one, because a sprite can appear before
- * its sibling transform in the array and an entry needs both. `comps` is a
- * handful of entries, so the second pass costs far less than the bookkeeping
- * needed to fix up entries after the fact.
+ * A sprite is recorded only alongside the nexus's first transform.
  *
- * Returns the nexus's first transform (or null), which the caller needs
- * anyway for its own per-nexus work.
+ * Imports the record's TYPE only, so this module stays free of the component
+ * registry (the fog sweep's bare-`tsx` test imports it).
+ *
+ * @param structure - The nexus's record, `structureOf(rawOf(nexus))`
  */
-export function indexNexusComponents(n: NexusT): TransformT | null {
-  const comps = n.components;
-  let transform: TransformT | null = null;
-  let selfLit = false;
-  let hasSprite = false;
-
-  for (let i = 0; i < comps.length; i++) {
-    const c: ComponentData = comps[i];
-    const t = c.type;
-    if (t === 'transform') {
-      if (transform === null) transform = c as unknown as TransformT;
-    } else if (t === 'sprite') {
-      hasSprite = true;
-    } else if (t === 'vision-source') {
-      // Every one of them, matching `getComponentsByType`. `selfLit` only
-      // needs to know whether there was at least one, matching the
-      // `getComponentByType(..., false)` truthiness test it replaces.
-      selfLit = true;
-      addVisionSourceEntry(c as unknown as VisionSourceT);
-    } else if (t === 'visibility-volume') {
-      // Deliberately NOT `selfLit`: a volume declares a region visible, it does
-      // not make its own nexus an observer. A sprite sharing the nexus is live
-      // only while its ground point is actually inside the box.
-      addVisibilityVolumeEntry(c as unknown as VisibilityVolumeT);
-    } else if (t === 'cell-map') {
-      addCellMapEntry(c as unknown as CellMapT);
+export function indexNexusComponents(structure: NexusStructure): void {
+  const visionSources = structure.visionSources;
+  if (visionSources !== null) {
+    // Every one of them, matching `getComponentsByType`.
+    for (let i = 0; i < visionSources.length; i++) {
+      addVisionSourceEntry(visionSources[i]);
     }
   }
 
-  if (hasSprite && transform !== null) {
-    for (let i = 0; i < comps.length; i++) {
-      const c: ComponentData = comps[i];
-      if (c.type !== 'sprite') continue;
-      addSpriteEntry(n, transform, c as unknown as SpriteT, selfLit);
+  const volumes = structure.visibilityVolumes;
+  if (volumes !== null) {
+    for (let i = 0; i < volumes.length; i++) {
+      addVisibilityVolumeEntry(volumes[i]);
     }
   }
 
-  return transform;
+  const cellMaps = structure.cellMaps;
+  if (cellMaps !== null) {
+    for (let i = 0; i < cellMaps.length; i++) addCellMapEntry(cellMaps[i]);
+  }
+
+  const sprites = structure.sprites;
+  // The index publishes Proxy references (see the contract above).
+  const transform = structure.transformRef;
+  if (sprites !== null && transform !== null) {
+    // `selfLit` only needs to know whether there was at least one
+    // vision-source. Deliberately NOT a visibility-volume: a volume declares
+    // a region visible, it does not make its own nexus an observer. A sprite
+    // sharing the nexus is live only while its ground point is actually
+    // inside the box.
+    const selfLit = visionSources !== null;
+    const nexus = structure.self;
+    for (let i = 0; i < sprites.length; i++) {
+      addSpriteEntry(nexus, transform, sprites[i], selfLit);
+    }
+  }
 }

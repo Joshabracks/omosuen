@@ -396,6 +396,33 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   right for cubes only: a custom shape's inset wall or slope lies inside its cell, so the `-1`
   picked the neighbour. Known limit: a face flush with its cell's *near* boundary that faces into
   the cell still resolves to the neighbour; an exact answer needs the owner cell baked per vertex.
+- **The per-frame tree walks read a per-nexus structure record, not `components`.**
+  `src/component/nexus/structure.ts` builds, per nexus, its first transform, child nexuses,
+  children with update work (`updaters`), speed-dials, and its sprites / vision-sources /
+  visibility-volumes / cell-maps, in one scan, and keeps the record on the **raw** nexus object
+  — always `structureOf(rawOf(nexus))`; the field is not in the nexus allowlist, so a read
+  through the Proxy is taken for a child-by-name lookup. `traverseAndUpdate`, `propagate`,
+  `walkOnScreen`, `indexNexusComponents` and the sprite collection in `collect-renderables` all
+  go through it, which is what makes those walks O(nexuses) with no Proxy `get` traps instead
+  of several trap reads per component per frame. A new per-frame question about a nexus's
+  children belongs in the record, not in a new scan. The record is rebuilt when `components`
+  is replaced or changes length (checked on every read) and when `invalidateNexusStructure` is
+  called — which `bubbleUpdateWorkTrue` / `recomputeAndBubbleUpdateWork` do, because a child's
+  `_hasUpdateWork` flipping changes `updaters` without touching the array. Anything else that
+  writes `_hasUpdateWork` must invalidate the parent too. The update walk iterates `updaters`
+  as read before the nexus's own update ran, so a child added mid-walk is first updated on the
+  next frame. `scene-index.ts` imports the record's type only, so it stays free of the registry
+  for the fog sweep's bare-`tsx` test. `test/scenes/nexus-stress-test.js` is the scene to
+  measure these walks with.
+- **`_hasUpdateWork` follows the method registry.** Registering or unregistering a component
+  type's `update` after instances exist bumps `updateWorkEpoch` (`types.ts`); the next
+  `updateScene` recomputes the scene's flags once and `addComponent` recomputes a subtree
+  attached afterwards. `disposeComponent` recomputes the parent chain, removes the component
+  from `components` **in place** (order kept — sprite layering reads it), and takes
+  `parentTornDown` from `Nexus.dispose` so a teardown is not quadratic.
+- **Init is queued by reference.** `newComponent` and the scene loader call
+  `queueInitComponent(proxy)`; only the public `queueInit(id)` makes the scheduler index the
+  scene. The queue is consumed with a head index, never `shift()`.
 - **Naming conventions.** Module-level / reusable variables are `camelCase` (no underscore
   prefix). Functions `camelCase`, types `PascalCase` (enforced by eslint).
 - **No `any`.** The engine eslint config errors on `@typescript-eslint/no-explicit-any` and

@@ -9,12 +9,42 @@
 import { ComponentData } from '../component';
 import type { NexusT } from '../component/nexus/data';
 import { MethodRegistry } from '../component/registry';
+import { sameComponent } from '../component/component-lookup-registry';
 
 /**
- * Queue of component IDs awaiting initialization.
+ * One queued initialization. `ref` is the component itself when the caller
+ * had it in hand (`queueInitComponent`, which is how the engine queues), and
+ * null for an entry queued by id alone (`queueInit`), which has to be looked
+ * up in the scene.
+ */
+interface InitEntry {
+  id: number;
+  ref: ComponentData | null;
+}
+
+/**
+ * Queue of components awaiting initialization.
  * Components are initialized in FIFO order.
  */
-const INIT_QUEUE: number[] = [];
+const INIT_QUEUE: InitEntry[] = [];
+
+/**
+ * Index of the next entry to initialize. The queue is consumed by advancing
+ * this, not by `shift()`: shifting moves every remaining entry, which on a
+ * queue of a hundred thousand components cost more than the inits themselves.
+ * Everything before it is spent; `pendingCount` is what is left.
+ */
+let INIT_HEAD = 0;
+
+function pendingCount(): number {
+  return INIT_QUEUE.length - INIT_HEAD;
+}
+
+/** Empties the queue. */
+function emptyQueue(): void {
+  INIT_QUEUE.length = 0;
+  INIT_HEAD = 0;
+}
 
 /**
  * Total number of components to initialize in the current cycle.
@@ -29,12 +59,9 @@ let INIT_QUEUE_LENGTH = -1;
 let INITIALIZATION_IN_PROGRESS = false;
 
 /**
- * Per-cycle `id → component` index and a "queue is sorted" flag. The queue is
- * resolved + sorted ONCE per cycle (rebuilt only when new items are queued
- * mid-cycle), instead of re-sorting every frame with O(scene) lookups in the
- * comparator — which was O(Q² log Q) per frame and dominated large scene loads.
+ * "Queue is sorted" flag. The queue is sorted ONCE per cycle (again only when
+ * new items are queued mid-cycle), instead of re-sorting every frame.
  */
-let ID_TO_COMPONENT: Map<number, ComponentData> | null = null;
 let QUEUE_SORTED = false;
 
 /**
@@ -112,10 +139,41 @@ function indexScene(n: NexusT, map: Map<number, ComponentData>): void {
  * ```
  */
 export function queueInit(id: number): void {
-  INIT_QUEUE.push(id);
-  // Force a re-index + re-sort on the next processInitQueue (handles components
+  INIT_QUEUE.push({ id, ref: null });
+  // Force a re-sort on the next processInitQueue (handles components
   // created mid-cycle by another component's init()).
   QUEUE_SORTED = false;
+}
+
+/**
+ * Adds a component to the initialization queue by reference.
+ *
+ * Preferred over `queueInit(id)`: an id has to be found in the scene again,
+ * and finding it meant indexing the whole tree on every frame in which
+ * anything had been created -- a full walk per frame for a game that spawns
+ * steadily. Pass the Proxy (what `newComponent` returns), since that is what
+ * the component's `init` receives.
+ *
+ * @param component - The component to initialize
+ */
+export function queueInitComponent(component: ComponentData): void {
+  if (component.id === undefined) return;
+  INIT_QUEUE.push({ id: component.id, ref: component });
+  QUEUE_SORTED = false;
+}
+
+/**
+ * Whether `component` is in the tree under `scene`, by walking its `parent`
+ * links. What the id lookup used to establish as a side effect: a component
+ * that is not in the active scene is not initialized.
+ */
+function isInScene(component: ComponentData, scene: NexusT): boolean {
+  let current: ComponentData | null = component;
+  while (current) {
+    if (sameComponent(current, scene)) return true;
+    current = current.parent;
+  }
+  return false;
 }
 
 /**
@@ -151,8 +209,8 @@ export async function processInitQueue(
   targetFrameTime: number,
 ): Promise<void> {
   // Start new init cycle
-  if (INIT_QUEUE_LENGTH === -1 && INIT_QUEUE.length > 0) {
-    INIT_QUEUE_LENGTH = INIT_QUEUE.length;
+  if (INIT_QUEUE_LENGTH === -1 && pendingCount() > 0) {
+    INIT_QUEUE_LENGTH = pendingCount();
   }
 
   const deadline = performance.now() + targetFrameTime;
@@ -176,7 +234,8 @@ export async function processInitQueue(
   }
 
   // Nothing to initialize
-  if (INIT_QUEUE.length === 0) {
+  if (pendingCount() === 0) {
+    emptyQueue();
     resetInitState();
     return;
   }
@@ -187,36 +246,54 @@ export async function processInitQueue(
     return;
   }
 
-  // Resolve + sort ONCE per cycle (rebuilt only when items are queued mid-cycle,
-  // flagged by queueInit). The id index makes both the defer-sort comparator and
-  // the per-component fetch O(1) instead of O(scene). Previously this sort ran
-  // every frame with two recursive getComponentById calls per comparison.
+  // Sort ONCE per cycle (again only when items are queued mid-cycle, flagged
+  // by queueInit*). Entries queued by reference need no lookup at all. Only
+  // entries queued by bare id are resolved, through one index of the scene --
+  // built only if there are any, so the usual frame walks nothing here.
   if (!QUEUE_SORTED) {
-    const idx = new Map<number, ComponentData>();
-    indexScene(scene, idx);
-    ID_TO_COMPONENT = idx;
-    INIT_QUEUE.sort((a, b) => {
-      const deferA = idx.get(a)?._initDefer || 0;
-      const deferB = idx.get(b)?._initDefer || 0;
-      return deferA - deferB;
-    });
+    // Drop the spent entries first, so the sort sees only what is pending.
+    if (INIT_HEAD > 0) {
+      INIT_QUEUE.splice(0, INIT_HEAD);
+      INIT_HEAD = 0;
+    }
+    let idx: Map<number, ComponentData> | null = null;
+    for (let i = 0; i < INIT_QUEUE.length; i++) {
+      const entry = INIT_QUEUE[i];
+      if (entry.ref !== null) continue;
+      if (idx === null) {
+        idx = new Map<number, ComponentData>();
+        indexScene(scene, idx);
+      }
+      entry.ref = idx.get(entry.id) ?? null;
+    }
+    INIT_QUEUE.sort(
+      (a, b) => (a.ref?._initDefer || 0) - (b.ref?._initDefer || 0),
+    );
     QUEUE_SORTED = true;
   }
 
-  const index = ID_TO_COMPONENT!;
-
-  while (INIT_QUEUE.length > 0) {
-    const id = INIT_QUEUE.shift()!;
+  while (pendingCount() > 0) {
+    const entry = INIT_QUEUE[INIT_HEAD++];
+    const id = entry.id;
+    // A referenced component still has to be in the active scene, as the id
+    // lookup it replaces required. An unresolved id gets one more search: it
+    // may have been attached since the queue was sorted.
     const component: ComponentData | null =
-      index.get(id) ?? scene.getComponentById(id, true);
+      entry.ref !== null
+        ? isInScene(entry.ref, scene)
+          ? entry.ref
+          : null
+        : scene.getComponentById(id, true);
 
     if (!component) {
       console.warn(`[INIT] Component ID ${id} not found in scene`);
       continue;
     }
 
-    // Skip if already initialized
-    if (component._initialized) {
+    // Skip if already initialized, or disposed while it waited. A disposed
+    // component keeps its `parent` link, so the in-scene check above cannot
+    // tell on its own (the id lookup simply never found it).
+    if (component._initialized || component._disposed) {
       continue;
     }
 
@@ -277,6 +354,7 @@ export async function processInitQueue(
   }
 
   // All done
+  emptyQueue();
   resetInitState();
 }
 
@@ -300,7 +378,6 @@ async function pumpGenerator(
 function resetInitState(): void {
   INITIALIZATION_IN_PROGRESS = false;
   INIT_QUEUE_LENGTH = -1;
-  ID_TO_COMPONENT = null;
   QUEUE_SORTED = false;
   ACTIVE_GEN = null;
   CURRENT_INIT = null;
@@ -349,7 +426,7 @@ export function getInitializingComponent(): ComponentData | null {
  * ```
  */
 export function clearInitQueue(): void {
-  INIT_QUEUE.length = 0;
+  emptyQueue();
   INIT_QUEUE_LENGTH = -1;
   INITIALIZATION_IN_PROGRESS = false;
   READY_RESOLVERS.clear();
@@ -369,7 +446,7 @@ export function clearInitQueue(): void {
  * ```
  */
 export function getInitQueueSize(): number {
-  return INIT_QUEUE.length;
+  return pendingCount();
 }
 
 /**

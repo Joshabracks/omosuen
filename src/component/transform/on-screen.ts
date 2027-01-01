@@ -28,6 +28,8 @@ import {
   endSceneIndex,
   indexNexusComponents,
 } from '../scene-index';
+import { structureOf } from '../nexus/structure';
+import { rawOf } from '../types';
 
 /**
  * Screen-pixel padding applied to each viewport edge before testing. A world
@@ -170,31 +172,42 @@ export function isWorldPointOnScreen(
   return false;
 }
 
-function walkOnScreen(n: NexusT): void {
-  const comps = n.components;
+/**
+ * `raw` is the raw nexus. Everything the walk needs about it -- its first
+ * transform, its child nexuses, what it has for the scene index -- comes from
+ * its cached structure record (`nexus/structure.ts`), so nothing here scans
+ * `components` or reads through a Proxy. No TRS to compose, unlike
+ * world.ts's propagate(): worldPosition is already fresh from
+ * updateWorldTransforms, this pass only reads it.
+ *
+ * The same visit publishes this nexus's sprites/vision-sources/cell-maps into
+ * the shared scene index (see scene-index.ts): consumers that would otherwise
+ * each run their own recursive `getComponentsByType` get the result of this
+ * one walk instead.
+ */
+function walkOnScreen(raw: NexusT): void {
+  const structure = structureOf(raw);
 
-  // This nexus's own transform (first 'transform' child) -- manual scan, no
-  // closure, mirrors world.ts's propagate(). Unlike propagate(), no TRS to
-  // compose here: worldPosition is already fresh from updateWorldTransforms,
-  // this pass only reads it.
-  //
-  // The same scan also publishes this nexus's sprites/vision-sources/cell-maps
-  // into the shared scene index (see scene-index.ts): consumers that would
-  // otherwise each run their own recursive `getComponentsByType` get the
-  // result of this one walk instead.
-  const transform = indexNexusComponents(n);
-  if (transform) testOnScreen(transform);
+  if (
+    structure.sprites !== null ||
+    structure.visionSources !== null ||
+    structure.visibilityVolumes !== null ||
+    structure.cellMaps !== null
+  ) {
+    indexNexusComponents(structure);
+  }
 
-  for (let i = 0; i < comps.length; i++) {
-    if (comps[i].type === 'nexus') {
-      walkOnScreen(comps[i] as unknown as NexusT);
-    }
+  if (structure.transform !== null) testOnScreen(structure.transform);
+
+  const children = structure.nexuses;
+  for (let i = 0; i < children.length; i++) {
+    walkOnScreen(children[i]);
   }
 }
 
 export function updateOnScreenFlags(root: NexusT): void {
   resolveActiveCameras(root);
   beginSceneIndex();
-  walkOnScreen(root);
+  walkOnScreen(rawOf(root));
   endSceneIndex();
 }

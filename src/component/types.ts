@@ -1,8 +1,9 @@
 /* eslint-disable @typescript-eslint/no-unsafe-return */
 import { BUILDERS, MethodRegistry, PROPERTY_ALLOWLIST } from './registry';
-import { queueInit, attachReady } from '../loop/init';
+import { queueInitComponent, attachReady } from '../loop/init';
 import { Nexus, NexusT } from './nexus';
 import { bumpRenderableVersion } from './renderable-version';
+import { invalidateNexusStructure } from './nexus/structure';
 
 /**
  * Registry mapping raw component objects to their Proxy wrappers.
@@ -276,6 +277,8 @@ export function bubbleUpdateWorkTrue(component: ComponentData): void {
   let current: ComponentData | null = component;
   while (current && current._hasUpdateWork !== true) {
     current._hasUpdateWork = true;
+    // The parent's cached list of children with update work just changed.
+    invalidateNexusStructure(current.parent);
     current = current.parent;
   }
 }
@@ -294,8 +297,52 @@ export function recomputeAndBubbleUpdateWork(component: ComponentData): void {
     const next = computeAggregateUpdateWork(current);
     if (current._hasUpdateWork === next) break;
     current._hasUpdateWork = next;
+    // The parent's cached list of children with update work just changed.
+    invalidateNexusStructure(current.parent);
     current = current.parent;
   }
+}
+
+/**
+ * Counts every time a component type's `update` method was registered or
+ * unregistered after startup. `_hasUpdateWork` is computed from the method
+ * registry when a component is wrapped, so such a change leaves every existing
+ * instance of that type with a stale flag: registering an `update` late would
+ * otherwise never reach components that were already skipped. Zero for a game
+ * that never does this, which is what keeps the checks on it free.
+ */
+let updateWorkEpoch = 0;
+
+/** Called by `registerMethod` / `unregisterMethod` for the key `update`. */
+export function noteUpdateMethodChanged(): void {
+  updateWorkEpoch++;
+}
+
+export function getUpdateWorkEpoch(): number {
+  return updateWorkEpoch;
+}
+
+/**
+ * Recomputes `_hasUpdateWork` for `component` and everything under it from
+ * the method registry as it is now, children first. Returns the new value.
+ * A full walk: only for the rare moment the registry's `update` methods
+ * changed (see `updateWorkEpoch`). Does not touch ancestors.
+ */
+export function recomputeSubtreeUpdateWork(component: ComponentData): boolean {
+  let work = computeOwnUpdateWork(component);
+  if (component.type === 'nexus') {
+    const { components } = component as ComponentData & {
+      components?: ComponentData[];
+    };
+    if (components) {
+      for (let i = 0; i < components.length; i++) {
+        if (recomputeSubtreeUpdateWork(components[i])) work = true;
+      }
+    }
+    invalidateNexusStructure(component);
+  }
+  component._hasUpdateWork = work;
+  return work;
 }
 
 /**
@@ -523,10 +570,11 @@ export async function newComponent(
     component.initOverride = options.initOverride;
   }
 
-  // Automatically queue for initialization
-  queueInit(component.id);
-
   const proxy = wrapInProxy(component);
+
+  // Automatically queue for initialization -- by reference (the Proxy, which
+  // is what `init` receives), so the scheduler never searches the tree for it.
+  queueInitComponent(proxy);
   if (parent) {
     Nexus.addComponent(parent, proxy, registerByName);
   }

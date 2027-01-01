@@ -6,7 +6,13 @@
  */
 
 import type { ComponentData } from '../component/types';
+import {
+  rawOf,
+  getUpdateWorkEpoch,
+  recomputeSubtreeUpdateWork,
+} from '../component/types';
 import type { NexusT } from '../component/nexus/data';
+import { structureOf } from '../component/nexus/structure';
 import { MethodRegistry } from '../component/registry';
 import { isInitializing } from './init';
 import { isProfilingEnabled, recordComponentUpdate } from './profile';
@@ -42,10 +48,19 @@ import { isProfilingEnabled, recordComponentUpdate } from './profile';
  * UI elements to continue functioning during large scene loads.
  *
  * Performance: O(n) where n is the number of components with update-pass
- * work, plus O(1) per structurally-empty subtree skipped. Uses depth-first
- * traversal for cache-friendly memory access.
+ * work (and their ancestors). A nexus's children with no such work are not
+ * looked at at all: the walk iterates the nexus's cached `updaters` list
+ * (see `nexus/structure.ts`), not its whole `components` array.
  *
- * @param component - The component to update
+ * Every field the walk itself reads comes off the RAW object (`rawOf`), so
+ * the walk pays no Proxy `get` trap; the component's methods are still
+ * handed the Proxy.
+ *
+ * A component added to a nexus while that nexus's children are being updated
+ * gets its first update on the next frame, and one disposed mid-walk is
+ * skipped by its `_disposed` flag.
+ *
+ * @param component - The component to update (its Proxy)
  * @param deltaTime - Time elapsed since last frame in milliseconds
  * @param isPaused - Whether the parent is paused (propagated from ancestors)
  *
@@ -60,8 +75,10 @@ function traverseAndUpdate(
   deltaTime: number,
   isPaused: boolean,
 ): void {
+  const raw = rawOf(component);
+
   // Skip disposed components
-  if (component._disposed) {
+  if (raw._disposed) {
     return;
   }
 
@@ -70,33 +87,28 @@ function traverseAndUpdate(
   // anywhere in them). `undefined` (not yet computed) is treated as "has
   // work" -- only an explicit `false` skips. See `_hasUpdateWork`'s doc
   // comment in `component/types.ts`.
-  if (component._hasUpdateWork === false) {
+  if (raw._hasUpdateWork === false) {
     return;
   }
 
-  // Propagate pause state from nexus
-  let shouldPause = isPaused;
-  if (component.type === 'nexus') {
-    const n = component as NexusT;
-    shouldPause = isPaused || n.paused;
-  }
+  const nexus = raw.type === 'nexus' ? (raw as NexusT) : null;
 
-  // Skip paused components
-  if (shouldPause) {
+  // Propagate pause state from nexus, and skip paused components
+  if (isPaused || (nexus !== null && nexus.paused)) {
     return;
   }
 
   // During init, only update loader components
-  if (isInitializing() && !component.loader) {
+  if (isInitializing() && !raw.loader) {
     return;
   }
 
   // Get component method registry entry
-  const method = MethodRegistry[component.type];
+  const method = MethodRegistry[raw.type];
 
   if (!method) {
     console.error(
-      `[UPDATE] No method registry found for component type '${component.type}' (component: '${component.name}')`,
+      `[UPDATE] No method registry found for component type '${raw.type}' (component: '${raw.name}')`,
     );
     return;
   }
@@ -106,16 +118,19 @@ function traverseAndUpdate(
   // root / granular deep" time control; ancestors are unaffected because the scaling
   // happens inside this nexus's own recursion. Nested dials compose multiplicatively.
   let dt = deltaTime;
-  if (component.type === 'nexus') {
-    const n = component as NexusT;
-    let scale = 1;
-    for (let i = 0; i < n.components.length; i++) {
-      const child = n.components[i];
-      if (child.type === 'speed-dial' && !child._disposed) {
-        scale *= (child as unknown as { speed: number }).speed;
+  const structure = nexus !== null ? structureOf(nexus) : null;
+  if (structure !== null) {
+    const dials = structure.speedDials;
+    if (dials.length > 0) {
+      let scale = 1;
+      for (let i = 0; i < dials.length; i++) {
+        const dial = dials[i];
+        if (!dial._disposed) {
+          scale *= (dial as unknown as { speed: number }).speed;
+        }
       }
+      dt = deltaTime * scale;
     }
-    dt = deltaTime * scale;
   }
 
   const profiling = isProfilingEnabled();
@@ -127,40 +142,44 @@ function traverseAndUpdate(
   }
 
   // Then call instance-specific update override if set
-  if (component.updateOverride) {
-    const overrideMethod = method[component.updateOverride];
+  const updateOverride = raw.updateOverride;
+  if (updateOverride) {
+    const overrideMethod = method[updateOverride];
     if (overrideMethod && typeof overrideMethod === 'function') {
       overrideMethod(component, dt);
     } else {
       console.warn(
-        `[UPDATE] Custom update method '${component.updateOverride}' not found for component '${component.name}'`,
+        `[UPDATE] Custom update method '${updateOverride}' not found for component '${raw.name}'`,
       );
     }
   }
 
   if (profiling) {
     recordComponentUpdate(
-      component.id ?? -1,
-      component.name,
-      component.type,
+      raw.id ?? -1,
+      raw.name,
+      raw.type,
       performance.now() - t0,
     );
   }
 
-  // Recurse into nexus children with the (possibly dial-scaled) dt. Children
-  // with no update-dispatchable work anywhere in their own subtree are
-  // skipped before the call, not just on entry to it -- avoids the function-
-  // call overhead entirely for e.g. the many sibling sprites next to one
-  // working animation-controller under the same nexus.
-  if (component.type === 'nexus') {
-    const n = component as NexusT;
-    for (let i = 0; i < n.components.length; i++) {
-      const child = n.components[i];
-      if (child._hasUpdateWork === false) continue;
-      traverseAndUpdate(child, dt, shouldPause);
+  // Recurse into the nexus's children that can have update work, with the
+  // (possibly dial-scaled) dt. `updaters` is the cached list of exactly those
+  // children, so e.g. the many sibling sprites next to one working
+  // animation-controller are never even looked at. The list was read before
+  // this nexus's own update ran; if that update (or a child's) changes the
+  // nexus, this frame keeps walking the list as it was.
+  if (structure !== null) {
+    const updaters = structure.updaters;
+    for (let i = 0; i < updaters.length; i++) {
+      traverseAndUpdate(updaters[i], dt, false);
     }
   }
 }
+
+/** The `updateWorkEpoch` and scene the flags were last brought up to date for. */
+let flagsEpoch = 0;
+let flagsScene: NexusT | null = null;
 
 /**
  * Updates the entire scene tree.
@@ -201,5 +220,15 @@ function traverseAndUpdate(
  * ```
  */
 export function updateScene(scene: NexusT, deltaTime: number): void {
+  // A component type's `update` was registered or unregistered since this
+  // scene's flags were last known good: every `_hasUpdateWork` under it may
+  // be stale, so rebuild them once. Never taken by a game that registers its
+  // `update` methods before creating components.
+  const epoch = getUpdateWorkEpoch();
+  if (epoch !== flagsEpoch || (epoch !== 0 && scene !== flagsScene)) {
+    flagsEpoch = epoch;
+    flagsScene = scene;
+    recomputeSubtreeUpdateWork(scene);
+  }
   traverseAndUpdate(scene, deltaTime, false);
 }

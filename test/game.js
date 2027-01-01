@@ -67,6 +67,7 @@ async function initGame() {
     Omosuen.registerSceneModule('speed-dial-test', '/scenes/speed-dial-test.js');
     Omosuen.registerSceneModule('multi-camera-test', '/scenes/multi-camera-test.js');
     Omosuen.registerSceneModule('sprite-culling-test', '/scenes/sprite-culling-test.js');
+    Omosuen.registerSceneModule('nexus-stress-test', '/scenes/nexus-stress-test.js');
 
     // Switch to main menu
     await Omosuen.switchScene('main-menu');

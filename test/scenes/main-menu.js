@@ -33,6 +33,7 @@ Omosuen.registerHtmlConstructor('mainMenu', (overlay) => {
                 <button id="btn-speed-dial-test" class="menu-button">Speed-Dial Test</button>
                 <button id="btn-multi-camera-test" class="menu-button">Multi-Camera Test</button>
                 <button id="btn-sprite-culling-test" class="menu-button">Sprite Culling Test</button>
+                <button id="btn-nexus-stress-test" class="menu-button">Nexus Stress Test</button>
             </div>
             <p class="text center margin-top">
                 Press a button to load a test scene
@@ -137,6 +138,11 @@ Omosuen.registerBinding('loadMultiCameraTest', async (event) => {
 Omosuen.registerBinding('loadSpriteCullingTest', async (event) => {
     console.log('Loading Sprite Culling Test scene...');
     await Omosuen.switchScene('sprite-culling-test');
+});
+
+Omosuen.registerBinding('loadNexusStressTest', async (event) => {
+    console.log('Loading Nexus Stress Test scene...');
+    await Omosuen.switchScene('nexus-stress-test');
 });
 
 /**
@@ -247,6 +253,11 @@ export async function createScene() {
                 selector: '#btn-sprite-culling-test',
                 onActions: ['click'],
                 methodKey: 'loadSpriteCullingTest'
+            },
+            {
+                selector: '#btn-nexus-stress-test',
+                onActions: ['click'],
+                methodKey: 'loadNexusStressTest'
             }
         ]
     });

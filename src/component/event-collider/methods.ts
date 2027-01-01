@@ -1,4 +1,4 @@
-import { ComponentData, ComponentMethods, castTo } from '../types';
+import { ComponentData, ComponentMethods, castTo, rawOf } from '../types';
 import { EventColliderT } from './data';
 import { ColliderT } from '../collider/data';
 import { Collider } from '../collider/methods';
@@ -22,6 +22,25 @@ function getSceneRoot(component: EventColliderT): NexusT | null {
     current = castTo<NexusT>(current.parent);
   }
   return current;
+}
+
+/**
+ * The collider behind each tracked trigger id, per event-collider (keyed by
+ * the RAW event-collider). `triggers` itself stays id-keyed; this is what
+ * saves `update` from searching the whole scene tree for every id on every
+ * frame. Filled by `addTrigger`, and on first use for an id that was written
+ * into `triggers` directly.
+ */
+const triggerRefs = new WeakMap<object, Map<number, ComponentData>>();
+
+function triggerRefsOf(ec: EventColliderT): Map<number, ComponentData> {
+  const raw = rawOf(ec);
+  let refs = triggerRefs.get(raw);
+  if (!refs) {
+    refs = new Map();
+    triggerRefs.set(raw, refs);
+  }
+  return refs;
 }
 
 // ============================================================
@@ -90,18 +109,26 @@ export const EventCollider: EventColliderMethods = {
 
   update(component: ComponentData, deltaTime: number): void {
     const ec = component as EventColliderT;
-    const triggerIds = Object.keys(ec.triggers);
-    if (triggerIds.length === 0) return;
+    let refs: Map<number, ComponentData> | null = null;
+    let sceneRoot: NexusT | null | undefined;
 
-    const sceneRoot = getSceneRoot(ec);
-    if (!sceneRoot) return;
-
-    for (const idStr of triggerIds) {
+    // for-in, not Object.keys: no array per frame, and deleting the key
+    // being visited is safe.
+    for (const idStr in ec.triggers) {
       const id = Number(idStr);
-      const trackedComponent = sceneRoot.getComponentById(id, true);
+      if (refs === null) refs = triggerRefsOf(ec);
+      let trackedComponent = refs.get(id) ?? null;
+      if (!trackedComponent) {
+        // An id with no reference yet: find it once, then keep it.
+        if (sceneRoot === undefined) sceneRoot = getSceneRoot(ec);
+        if (!sceneRoot) return;
+        trackedComponent = sceneRoot.getComponentById(id, true);
+        if (trackedComponent) refs.set(id, trackedComponent);
+      }
 
       if (!trackedComponent || trackedComponent._disposed) {
         delete ec.triggers[id];
+        refs.delete(id);
         continue;
       }
 
@@ -130,6 +157,7 @@ export const EventCollider: EventColliderMethods = {
     const ec = component as EventColliderT;
     ec._disposed = true;
     ec.triggers = {};
+    triggerRefs.delete(rawOf(ec));
     ec.onEnter = null;
     ec.onExit = null;
     ec.while = null;
@@ -140,15 +168,18 @@ export const EventCollider: EventColliderMethods = {
   addTrigger(ec: EventColliderT, collider: ColliderT): void {
     if (collider.id !== undefined) {
       ec.triggers[collider.id] = false;
+      triggerRefsOf(ec).set(collider.id, collider);
     }
   },
 
   removeTrigger(ec: EventColliderT, colliderId: number): void {
     delete ec.triggers[colliderId];
+    triggerRefs.get(rawOf(ec))?.delete(colliderId);
   },
 
   clearTriggers(ec: EventColliderT): void {
     ec.triggers = {};
+    triggerRefs.delete(rawOf(ec));
   },
 
   setOnEnter(

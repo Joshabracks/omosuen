@@ -346,6 +346,14 @@ export interface CameraT
     cellGridDims: { x: number; y: number; z: number } | null;
     /** Whether the grid texture has its region half. */
     cellGridHasRegion: boolean;
+    // The silhouette buffer: the scene's `showSilhouette` sprites drawn flat
+    // into a full-resolution colour + depth pair, which sprites marked
+    // `occludesSilhouettes` read. Allocated on first use; see
+    // render/silhouette-buffer.ts.
+    silhouetteFramebuffer: WebGLFramebuffer | null;
+    silhouetteColorTexture: WebGLTexture | null;
+    silhouetteDepthTexture: WebGLTexture | null;
+    silhouetteSize: { width: number; height: number } | null;
     /** Occupancy masks for partial cells (`u_shapeOccupancy`, RG32UI 256x1). */
     shapeOccupancyTexture: WebGLTexture | null;
     /** `shapeOccupancyVersion()` as last uploaded. */
@@ -481,6 +489,10 @@ export function builder(options: CameraOptions): CameraT {
       visibilityTexture: null,
       cellGridDims: null,
       cellGridHasRegion: false,
+      silhouetteFramebuffer: null,
+      silhouetteColorTexture: null,
+      silhouetteDepthTexture: null,
+      silhouetteSize: null,
       shapeOccupancyTexture: null,
       shapeOccupancyVersion: -1,
       solidityGeneration: -1,

@@ -51,6 +51,11 @@ export const SPRITE_FLAG_MATERIAL = 8;
 export const SPRITE_FLAG_SILHOUETTE = 16;
 /** `SpriteT.ignoreFog`: the fragment shader skips fog for this instance. */
 export const SPRITE_FLAG_IGNORE_FOG = 32;
+/**
+ * `SpriteT.occludesSilhouettes`: the fragment shader blends the silhouette
+ * buffer into this instance wherever a silhouette sprite is behind it.
+ */
+export const SPRITE_FLAG_OCCLUDER = 64;
 /** The palette entry count sits above the flag byte. */
 export const SPRITE_PALETTE_COUNT_SHIFT = 8;
 

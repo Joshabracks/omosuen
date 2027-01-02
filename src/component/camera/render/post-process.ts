@@ -120,4 +120,19 @@ export function renderUpscale(
 
   // Draw fullscreen quad
   gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+  // Unbind what this pass bound. All three are attachments of the cell FBO,
+  // and a texture left on a unit one of the unified program's samplers points
+  // at is a feedback loop the moment the cell pass draws into that FBO again:
+  // every draw fails with GL_INVALID_OPERATION until something happens to
+  // rebind the unit. Unit 1 is the unified program's normal map, which the
+  // cell pass binds only for a material that has one and the sprite pass only
+  // for a sprite that has one -- so a view with neither drew no terrain.
+  // (The sprite pass binds depth and ids again for itself, on units 2 and 8.)
+  gl.activeTexture(gl.TEXTURE8);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, null);
 }

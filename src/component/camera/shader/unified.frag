@@ -169,6 +169,23 @@ const uint SPRITE_FLAG_EMISSION = 4u;
 const uint SPRITE_FLAG_MATERIAL = 8u;
 const uint SPRITE_FLAG_SILHOUETTE = 16u;
 const uint SPRITE_FLAG_IGNORE_FOG = 32u;
+const uint SPRITE_FLAG_OCCLUDER = 64u;
+
+    // The silhouette buffer (sprite mode; render/silhouette-buffer.ts): the
+    // scene's showSilhouette sprites drawn flat into a colour + depth pair, so
+    // that a sprite flagged SPRITE_FLAG_OCCLUDER can show the silhouette of a
+    // sprite BEHIND it, as terrain does.
+    //   u_silhouettePass    1 while this draw is FILLING the buffer: the
+    //                       fragment writes its silhouette colour and stops.
+    //   u_silhouetteBuffer  the buffer is bound and current this pass.
+    // It has no samplers of its own -- this program has none to spare. The
+    // decal samplers are idle in sprite mode, so the sprite pass binds the
+    // buffer's colour on u_decalAtlas and its depth on u_decalData.
+uniform lowp int u_silhouettePass;
+uniform bool u_silhouetteBuffer;
+    // Depth a silhouette sprite must be behind an occluder by. A few steps of
+    // the 24-bit buffer, so an occluder at its own depth shows nothing.
+const highp float SILHOUETTE_DEPTH_EPS = 4e-7;
     // Record texels the fragment shader fetches for itself.
 const int SPRITE_TEXEL_UV_NORMAL = 7;
 const int SPRITE_TEXEL_UV_EMISSION = 8;
@@ -1557,6 +1574,7 @@ void main() {
         // `SpriteT.ignoreFog`: drawn fully live, so neither visibility walk
         // below runs for it.
         bool spriteIgnoreFog = (spriteFlags & SPRITE_FLAG_IGNORE_FOG) != 0u;
+        bool occludesSilhouettes = (spriteFlags & SPRITE_FLAG_OCCLUDER) != 0u;
         float spriteOpacity = v_spriteFog.x;
         float spriteVisibility = v_spriteFog.y;
         float spriteFogAlpha = v_spriteFog.z;
@@ -1652,6 +1670,21 @@ void main() {
         // that one is the sprite's anchor depth, constant over the quad, and
         // exists to order sprites against each other (see unified.vert).
         highp float cellDepth = texture(u_depthTexture, fboUV).r;
+
+        // Filling the silhouette buffer: this sprite's flat colour, at its
+        // quad depth, whether or not terrain hides it -- an occluder standing
+        // in front of that terrain still has to show it. Alpha carries how
+        // present the sprite is, so one that fog hides leaves no silhouette
+        // for an occluder to give away. Blending is off for this draw; the
+        // occluder does the blend when it reads the buffer.
+        if(u_silhouettePass == 1) {
+            vec4 flat_ = spriteRecord(SPRITE_TEXEL_SILHOUETTE);
+            fragColor = vec4(flat_.rgb, flat_.a * spriteOpacity * spriteFogAlpha * fogVis);
+            fragIds = uvec4(0u);
+            fragAux = vec4(0.0);
+            return;
+        }
+
         if(cellDepth < v_spriteDepth) {
             if(showSilhouette) {
                 vec4 silhouetteColor = spriteRecord(SPRITE_TEXEL_SILHOUETTE);
@@ -1779,6 +1812,21 @@ void main() {
             // cannot be seen. Opacity is the timed fade-in.
             finalRgb = mix(fadedRgb, liveRgb, fogVis);
             fogAlpha = mix(styleOpacity, 1.0, fogVis) * spriteFogAlpha;
+        }
+
+        // An occluder shows the silhouette of the sprite behind it: where the
+        // buffer holds a silhouette sprite FARTHER than this fragment (larger
+        // depth), its colour goes over this sprite's own. gl_FragCoord.z is
+        // this sprite's one quad depth, the same quantity the buffer stores.
+        // Colour only -- the occluder's alpha is its own, so the silhouette
+        // shows exactly where the occluder does.
+        if(u_silhouetteBuffer && occludesSilhouettes) {
+            ivec2 px = ivec2(gl_FragCoord.xy);
+            vec4 behind = texelFetch(u_decalAtlas, px, 0);
+            if(behind.a > 0.0 &&
+               texelFetch(u_decalData, px, 0).r > gl_FragCoord.z + SILHOUETTE_DEPTH_EPS) {
+                finalRgb = mix(finalRgb, behind.rgb, behind.a);
+            }
         }
 
         // Apply opacity to final alpha channel

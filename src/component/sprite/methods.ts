@@ -33,6 +33,7 @@ export interface SpriteMethods extends ComponentMethods {
   getEmissionColor: (sprite: SpriteT) => Vector3D;
   setTrackedByFog: (sprite: SpriteT, tracked: boolean) => void;
   setIgnoreFog: (sprite: SpriteT, ignore: boolean) => void;
+  setOccludesSilhouettes: (sprite: SpriteT, occludes: boolean) => void;
 }
 
 export const Sprite: SpriteMethods = {
@@ -258,6 +259,17 @@ export const Sprite: SpriteMethods = {
    */
   setIgnoreFog(sprite: SpriteT, ignore: boolean) {
     sprite.ignoreFog = ignore;
+  },
+
+  /**
+   * Makes this sprite reveal the silhouettes of the sprites it covers (or
+   * stops doing so) -- see `SpriteT.occludesSilhouettes`.
+   *
+   * @param sprite - The sprite component
+   * @param occludes - true to show silhouettes through this sprite
+   */
+  setOccludesSilhouettes(sprite: SpriteT, occludes: boolean) {
+    sprite.occludesSilhouettes = occludes;
   },
 
   /**

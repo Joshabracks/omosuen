@@ -303,6 +303,9 @@ silhouette, material-driven specular and emission. *Unique: one per parent nexus
 - `anchor?: Vector2D` (default `(0,0)`)
 - `tint?: Vector4D` (default `(1,1,1,1)`), `opacity?: number` (default `1.0`)
 - `showSilhouette?: boolean` (default `false`), `silhouetteColor?: Vector4D` (default `(0.2,0.4,0.8,0.5)`)
+- `occludesSilhouettes?: boolean` (default `false`) — a `showSilhouette` sprite hidden behind this
+  sprite shows its silhouette on it, as it does on terrain. Unmarked sprites cover other sprites as
+  before. `setOccludesSilhouettes(bool)` changes it at runtime.
 - `shaderId?: number` (default `0`) — an identifier this sprite stamps into the camera's per-texel id mask, so a post-process effect can tell which sprite painted a pixel. Purely a tag the renderer never interprets: use it for a material index, an entity class, a stripe state, or any per-sprite key. `0` means "no sprite here", so start real ids at 1. Stored in a 16-bit channel — values at or above 65536 truncate, and the renderer warns once when it sees one. Only meaningful alongside `camera.postEffects`; see **Post-process effects** under `camera`.
 - `emissionIntensity?: number` (default `0`, clamped 0–1) — scales the emission texture (or albedo as a fallback when no emission texture is assigned) into a self-illuminating glow. Set via `setEmissionIntensity(intensity)`.
 - `emissionColor?: Vector3D` (default `(0,0,0)`, no-op) — flat additive RGB highlight, added independent of `emissionIntensity`. Set via `setEmissionColor(r,g,b)`, read via `getEmissionColor()`.

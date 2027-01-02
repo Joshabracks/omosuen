@@ -44,6 +44,11 @@ import {
 } from '../../fog-of-war/methods';
 import type { ResolvedSource } from '../../fog-of-war/sweep';
 import { computeSolidityMap } from './visibility-mask';
+import {
+  ensureSilhouetteTarget,
+  UNIT_SILHOUETTE_COLOR,
+  UNIT_SILHOUETTE_DEPTH,
+} from './silhouette-buffer';
 import { packPaletteRemap, type PackedPalette } from '../../sprite/palette';
 import {
   SPRITE_FLAG_EMISSION,
@@ -52,6 +57,7 @@ import {
   SPRITE_FLAG_NORMAL,
   SPRITE_FLAG_SILHOUETTE,
   SPRITE_FLAG_IGNORE_FOG,
+  SPRITE_FLAG_OCCLUDER,
   SPRITE_INSTANCE_FLOATS,
   SPRITE_OFFSET_EMISSION,
   SPRITE_OFFSET_FOG,
@@ -176,6 +182,12 @@ const clearDepthScratch = new Float32Array([1]);
  */
 const BATCH_INTS = 6;
 let batches = new Int32Array(BATCH_INTS * 64);
+
+// The silhouette buffer's draw list (see silhouette-buffer.ts): the instance
+// index and albedo page of every record that has a silhouette to leave.
+let silhouetteInstances = new Uint32Array(64);
+let silhouettePages = new Int32Array(64);
+const clearColorScratch = new Float32Array([0, 0, 0, 0]);
 
 /**
  * Depth nudge applied to a memory (phantom) draw so it always sorts behind a
@@ -320,6 +332,10 @@ interface SpriteLocations {
   hasCellEmissionColor: WebGLUniformLocation | null;
   cellIdTexture: WebGLUniformLocation | null;
   exploredTexture: WebGLUniformLocation | null;
+  silhouettePass: WebGLUniformLocation | null;
+  silhouetteBuffer: WebGLUniformLocation | null;
+  silhouetteColor: WebGLUniformLocation | null;
+  silhouetteDepth: WebGLUniformLocation | null;
 }
 
 const spriteLocations = new Map<number, SpriteLocations>();
@@ -362,6 +378,11 @@ function getSpriteLocations(
     hasCellEmissionColor: u('u_hasCellEmissionColor'),
     cellIdTexture: u('u_cellIdTexture'),
     exploredTexture: u('u_exploredTexture'),
+    silhouettePass: u('u_silhouettePass'),
+    silhouetteBuffer: u('u_silhouetteBuffer'),
+    // The buffer rides on the decal samplers, idle in this pass.
+    silhouetteColor: u('u_decalAtlas'),
+    silhouetteDepth: u('u_decalData'),
   };
   spriteLocations.set(cameraId, locations);
   return locations;
@@ -791,6 +812,11 @@ export function renderSprites(
   resetTextureMapMemo();
   let sortedSprites = 0;
   let drawCount = 0;
+  // Candidates for the silhouette buffer: sprites that would leave a
+  // silhouette, and sprites that would show one. It is built only when the
+  // frame has both.
+  let silhouetteCandidates = 0;
+  let occluderCandidates = 0;
   for (let si = 0; si < spriteTotal; si++) {
     const sprite = rawSprites[si];
     // Use `=== false` so any legacy sprite lacking the field still renders.
@@ -959,6 +985,13 @@ export function renderSprites(
       }
     }
 
+    // A memory draw neither leaves a silhouette nor shows one: it is a
+    // picture of the past, and what stands behind it now is not part of it.
+    if (!isMemory) {
+      if (sprite.showSilhouette) silhouetteCandidates++;
+      if (sprite.occludesSilhouettes) occluderCandidates++;
+    }
+
     let flags = 0;
     if (isMemory) flags |= CANDIDATE_MEMORY;
     if (ignoreFog) flags |= CANDIDATE_IGNORE_FOG;
@@ -1104,7 +1137,19 @@ export function renderSprites(
   // material map samples nothing on that unit, so it never ends one.
   resetTextureMapMemo();
   beginSpritePalettes();
-  const data = spriteInstanceBuffer(drawCount);
+  // With the silhouette buffer in play, each silhouette sprite gets a second
+  // record after the main ones (see below), so leave room for them.
+  const buildSilhouettes = silhouetteCandidates > 0 && occluderCandidates > 0;
+  const data = spriteInstanceBuffer(
+    drawCount + (buildSilhouettes ? silhouetteCandidates : 0),
+  );
+  if (buildSilhouettes && silhouetteInstances.length < silhouetteCandidates) {
+    let size = silhouetteInstances.length;
+    while (size < silhouetteCandidates) size *= 2;
+    silhouetteInstances = new Uint32Array(size);
+    silhouettePages = new Int32Array(size);
+  }
+  let silhouetteCount = 0;
   let instanceCount = 0;
   let batchCount = 0;
   let batchStart = 0;
@@ -1344,6 +1389,14 @@ export function renderSprites(
     if (materialFrame) flags |= SPRITE_FLAG_MATERIAL;
     if (showSilhouette) flags |= SPRITE_FLAG_SILHOUETTE;
     if (ignoreFog) flags |= SPRITE_FLAG_IGNORE_FOG;
+    if (buildSilhouettes && !isMemory) {
+      if (sprite.occludesSilhouettes) flags |= SPRITE_FLAG_OCCLUDER;
+      if (showSilhouette) {
+        silhouetteInstances[silhouetteCount] = instanceCount;
+        silhouettePages[silhouetteCount] = needAlbedo;
+        silhouetteCount++;
+      }
+    }
 
     data[o + SPRITE_OFFSET_FOG] = sprite.opacity;
     data[o + SPRITE_OFFSET_FOG + 1] = spriteVis;
@@ -1383,6 +1436,21 @@ export function renderSprites(
   }
   resetTextureMapMemo();
 
+  // The silhouette buffer's own records: a copy of each silhouette sprite's
+  // record, appended after the main ones so they are contiguous and can be
+  // drawn instanced, in runs that share an atlas page. Copies, because the
+  // main records are in draw order and these sprites are scattered through it.
+  const mainInstances = instanceCount;
+  for (let i = 0; i < silhouetteCount; i++) {
+    const from = silhouetteInstances[i] * SPRITE_INSTANCE_FLOATS;
+    data.copyWithin(
+      (mainInstances + i) * SPRITE_INSTANCE_FLOATS,
+      from,
+      from + SPRITE_INSTANCE_FLOATS,
+    );
+  }
+  instanceCount += silhouetteCount;
+
   // Upload the records (and any new palette slots), then one instanced draw
   // per batch, in draw order. A page is re-bound only when it changes, and a
   // channel's sampler is pointed at its unit only once a batch actually binds
@@ -1393,6 +1461,68 @@ export function renderSprites(
       ? uploadSpriteInstances(gl, camera.id!, instanceCount)
       : null;
   if (firstSortedBatch === -1) firstSortedBatch = batchCount;
+
+  // Fill the silhouette buffer, then hand it to the main draws. See
+  // silhouette-buffer.ts for what it is; this is the whole of its cost, and
+  // it is paid only on a frame with both an occluder and a silhouette sprite.
+  let silhouettesReady = false;
+  if (uploaded && silhouetteCount > 0) {
+    const target = ensureSilhouetteTarget(
+      gl,
+      camera,
+      viewport.width,
+      viewport.height,
+    );
+    if (target) {
+      // Nothing the program can sample may be attached to the target being
+      // drawn into, and last frame left this buffer on the two decal units.
+      // Park an atlas page there for the fill (same sampler type).
+      const parked = atlasTextures[silhouettePages[0]];
+      gl.activeTexture(gl.TEXTURE0 + UNIT_SILHOUETTE_COLOR);
+      gl.bindTexture(gl.TEXTURE_2D, parked);
+      gl.activeTexture(gl.TEXTURE0 + UNIT_SILHOUETTE_DEPTH);
+      gl.bindTexture(gl.TEXTURE_2D, parked);
+      gl.uniform1i(loc.silhouetteColor, UNIT_SILHOUETTE_COLOR);
+      gl.uniform1i(loc.silhouetteDepth, UNIT_SILHOUETTE_DEPTH);
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+      // Nearest sprite wins, unblended: the buffer holds each silhouette's
+      // own colour and alpha for the occluder to blend.
+      gl.disable(gl.BLEND);
+      gl.depthFunc(gl.LESS);
+      gl.clearBufferfv(gl.COLOR, 0, clearColorScratch);
+      gl.clearBufferfv(gl.DEPTH, 0, clearDepthScratch);
+      gl.uniform1i(loc.silhouettePass, 1);
+      gl.uniform1i(loc.silhouetteBuffer, 0);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.uniform1i(u_albedoTexture, 0);
+      let runStart = 0;
+      for (let i = 1; i <= silhouetteCount; i++) {
+        if (
+          i < silhouetteCount &&
+          silhouettePages[i] === silhouettePages[i - 1]
+        )
+          continue;
+        gl.bindTexture(gl.TEXTURE_2D, atlasTextures[silhouettePages[runStart]]);
+        gl.uniform1i(uploaded.instanceBaseLoc, mainInstances + runStart);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, i - runStart);
+        runStart = i;
+      }
+
+      // Back to the composite target and the main pass's state.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, camera.glResources.framebufferB);
+      gl.enable(gl.BLEND);
+      gl.depthFunc(gl.LEQUAL);
+      gl.activeTexture(gl.TEXTURE0 + UNIT_SILHOUETTE_COLOR);
+      gl.bindTexture(gl.TEXTURE_2D, target.color);
+      gl.activeTexture(gl.TEXTURE0 + UNIT_SILHOUETTE_DEPTH);
+      gl.bindTexture(gl.TEXTURE_2D, target.depth);
+      silhouettesReady = true;
+    }
+  }
+  gl.uniform1i(loc.silhouettePass, 0);
+  gl.uniform1i(loc.silhouetteBuffer, silhouettesReady ? 1 : 0);
+
   if (uploaded || unitCount > 0) {
     // True while the particle program is current (see render-particles.ts).
     let inParticles = false;

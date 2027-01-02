@@ -257,6 +257,26 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   makes every sprite using that map sorted; and in a scene with default fog styles every
   fog-affected sprite is sorted, so fog scenes gain nothing. `test:alpha-scan` pins the scan
   and the palette flag.
+- **A sprite's silhouette on another sprite comes from a silhouette buffer, not from sprite
+  order.** `SpriteT.occludesSilhouettes` marks a sprite that `showSilhouette` sprites show
+  through. When a frame has at least one of each, `renderSprites` first draws every silhouette
+  sprite flat (colour only, nearest wins) into an off-screen colour + depth pair
+  (`render/silhouette-buffer.ts`), then a marked sprite's fragment blends that colour in where
+  the buffer's depth is behind it. A frame with no marked sprite, or no silhouette sprite,
+  builds nothing. The unified program has no sampler to spare, so in sprite mode the buffer
+  is read through the two **decal** samplers (`u_decalAtlas` unit 11, `u_decalData` unit 10),
+  which only the cell pass uses; an atlas page is parked on both units while the buffer is
+  being drawn into, because a texture that is both bound to an active sampler and attached to
+  the draw framebuffer fails every draw. The occluder's own alpha is unchanged, so the
+  opaque/sorted classification does not know the flag. Known limits: one silhouette per
+  pixel (the nearest), so two hidden sprites overlapping behind one occluder show only the
+  nearer; memory draws (phantoms) neither show nor occlude; particles do not occlude.
+- **A pass that samples a framebuffer's attachments must unbind them when it is done.**
+  `post-process.ts` once left the cell FBO's depth texture on unit 1, the unified program's
+  normal-map unit, which the cell pass rebinds only for a material with a normal map. In a
+  view with none, every terrain draw failed with a feedback-loop `GL_INVALID_OPERATION`.
+  It showed only after a camera move, never in a static check, so check GL errors while the
+  camera moves.
 - **Decals are records in a manager, not components.** A `decal-manager` component
   (`src/component/decal-manager/`, GLOBAL-unique) owns every decal in the scene as a plain,
   JSON-safe `DecalRecord` carrying its own world `position`, addressed by a string id:

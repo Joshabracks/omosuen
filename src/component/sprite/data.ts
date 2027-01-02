@@ -169,6 +169,17 @@ export interface SpriteT
   ignoreFog: boolean;
 
   /**
+   * When true, this sprite reveals the silhouettes of the sprites behind it:
+   * a sprite with `showSilhouette` that this one covers is drawn over it as
+   * its flat `silhouetteColor`, exactly as it would be behind terrain. A tree
+   * or a building front is the usual case. Default false.
+   *
+   * Rendering only. Per pixel, the silhouette shown is that of the NEAREST
+   * silhouette sprite under that pixel, and only when it is behind this one.
+   */
+  occludesSilhouettes: boolean;
+
+  /**
    * Runtime-only fog-of-war state, driven entirely by fog-of-war's update()
    * (src/component/fog-of-war/methods.ts) — never set by application code,
    * never serialized.
@@ -227,6 +238,7 @@ export interface SpriteOptions extends ComponentOptions {
   emissionColor?: Vector3D;
   trackedByFog?: boolean;
   ignoreFog?: boolean;
+  occludesSilhouettes?: boolean;
   /** Runtime-only; see `SpriteT._fowStatus`. Only fog-of-war's own update() should ever pass this. */
   _fowStatus?: 'unseen' | 'visible' | 'obscuring' | 'obscured' | 'phantom';
 }
@@ -273,6 +285,7 @@ export function builder(options: SpriteOptions): SpriteT {
     emissionColor: options.emissionColor ?? new Vector3D(0, 0, 0),
     trackedByFog: options.trackedByFog ?? true,
     ignoreFog: options.ignoreFog ?? false,
+    occludesSilhouettes: options.occludesSilhouettes ?? false,
     _fowStatus: options._fowStatus ?? 'unseen',
   };
 
@@ -336,6 +349,7 @@ function serialize(component: ComponentData): any {
     },
     trackedByFog: s.trackedByFog,
     ignoreFog: s.ignoreFog,
+    occludesSilhouettes: s.occludesSilhouettes,
   };
 }
 
@@ -376,6 +390,7 @@ function deserialize(data: any): DeserializeResult<SpriteT> {
     emissionColor,
     trackedByFog,
     ignoreFog,
+    occludesSilhouettes,
   } = data;
 
   if (type !== 'sprite') {
@@ -501,6 +516,10 @@ function deserialize(data: any): DeserializeResult<SpriteT> {
       emissionColor: emissionColorVec,
       trackedByFog: trackedByFog as boolean | undefined,
       ignoreFog: typeof ignoreFog === 'boolean' ? ignoreFog : undefined,
+      occludesSilhouettes:
+        typeof occludesSilhouettes === 'boolean'
+          ? occludesSilhouettes
+          : undefined,
     }),
     errors,
   };
@@ -531,5 +550,6 @@ export const PROPERTY_ALLOWLIST: string[] = [
   'emissionColor',
   'trackedByFog',
   'ignoreFog',
+  'occludesSilhouettes',
   '_fowStatus',
 ];

@@ -542,6 +542,15 @@ export function disposeCameraTargets(
     if (res.compositeDepthBuffer) {
       gl.deleteRenderbuffer(res.compositeDepthBuffer);
     }
+    if (res.silhouetteFramebuffer) {
+      gl.deleteFramebuffer(res.silhouetteFramebuffer);
+    }
+    if (res.silhouetteColorTexture) {
+      gl.deleteTexture(res.silhouetteColorTexture);
+    }
+    if (res.silhouetteDepthTexture) {
+      gl.deleteTexture(res.silhouetteDepthTexture);
+    }
   }
 
   res.framebuffer = null;
@@ -557,6 +566,10 @@ export function disposeCameraTargets(
   res.compositeIdTexture = null;
   res.compositeAuxTexture = null;
   res.compositeDepthBuffer = null;
+  res.silhouetteFramebuffer = null;
+  res.silhouetteColorTexture = null;
+  res.silhouetteDepthTexture = null;
+  res.silhouetteSize = null;
 }
 
 /**

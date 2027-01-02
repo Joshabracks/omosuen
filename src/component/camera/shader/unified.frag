@@ -114,13 +114,14 @@ uniform highp sampler2DArray u_cellEmissionColor;  // layer=z
 
     // Per-cell REGION INDEX (Mode 0): a small integer an author assigns per
     // cell so a post effect can recolour that region, read back as u_ids.b.
-    // An INTEGER texture, so the value round-trips exactly with no float step
-    // and NEAREST is enforced by the format rather than by convention -- which
-    // matters because a region index is precisely the kind of value bilinear
-    // filtering turns into a different region (see AGENTS.md on not putting
-    // non-interpolatable values in filtered textures).
+    // Lives in the upper half of u_cellGrid (below), an INTEGER texture, so
+    // the value round-trips exactly with no float step and NEAREST is enforced
+    // by the format rather than by convention -- which matters because a
+    // region index is precisely the kind of value bilinear filtering turns
+    // into a different region (see AGENTS.md on not putting non-interpolatable
+    // values in filtered textures). Only read while this is true: the texture
+    // has no upper half until some cell carries a region.
 uniform bool u_hasCellRegionIndex;
-uniform highp usampler2DArray u_cellRegionIndex;  // R8UI, layer=z
 
     // Optional per-vertex UV mode (custom shapes): sample the base frame by v_uv
     // instead of triplanar. u_useMeshUV is set per draw range.
@@ -185,8 +186,25 @@ uniform vec2 u_fboUvScale;
 uniform vec2 u_fboUvOffset;
 uniform vec2 u_screenSize;
 
-    // Per-fragment line-of-sight raycasting (both modes)
-uniform highp sampler2DArray u_cellSolidity;   // R8: 0=empty, 255=solid, layer=z
+    // The per-cell grid (both modes): ONE R8UI array texture holding two
+    // per-cell bytes, stacked along Y so each half uploads straight from its
+    // own source buffer. Layer = z in both halves.
+    //   rows [0, windowY)          solidity: 0 = air, 255 = a full cube,
+    //                              1..254 = a custom shape that fills part
+    //                              of its cell (the id of its occupancy mask)
+    //   rows [windowY, 2*windowY)  region index (see u_hasCellRegionIndex)
+    // Every "is this cell solid" test is `!= 0`, so a partial cell blocks
+    // line of sight, fog and AO exactly as a cube does. Only the cast-shadow
+    // ray looks the id up. Solidity and region were two samplers once; they
+    // share one so the program (at the 16-sampler limit) has a unit for
+    // u_shapeOccupancy.
+uniform highp usampler2DArray u_cellGrid;
+
+    // Occupancy masks for partial cells (cell mode, cast shadows): RG32UI,
+    // 256 x 1, texel = solidity byte. The 64 bits (r = low word) are the cell
+    // cut 4 x 4 x 4, bit `sx + 4*sz + 16*sy` set where the shape is solid.
+    // Built by cell-map/shape-occupancy.ts -- keep the bit order in step.
+uniform highp usampler2D u_shapeOccupancy;
 
     // Fog-of-war visibility shapes (both modes): vision-source SPHERES and
     // visibility-volume BOXES, in runtime-sized data textures -- no count is
@@ -250,7 +268,7 @@ const float DECAL_FACE_FADE = 0.15;    // must match decal-store.ts
 const int MAX_DECALS_PER_FRAGMENT = 8;
 
     // Fog-of-war persistent "explored" state -- one texel per CELL, the same
-    // resolution and toroidal slot addressing as u_cellSolidity, and sized by
+    // resolution and toroidal slot addressing as u_cellGrid, and sized by
     // the same u_windowSize. A true 3D texture, not a 2D array: on an array
     // only s and t are filtered and the layer axis is nearest, which put a hard
     // quantized line across world Z while world X blended smoothly. Sampled
@@ -461,19 +479,28 @@ ivec3 windowSlot(vec3 local) {
     return (ivec3(local) + u_windowWrapOffset) % ivec3(u_windowSize);
 }
 
-// Check if a cell at integer coordinates is solid by sampling the solidity texture.
-// Out-of-bounds cells are empty — without this, CLAMP_TO_EDGE would fold the lookup
-// back onto a real edge cell and report false occlusion (e.g. AO at the map border).
-bool isCellSolid(vec3 cell) {
+// A cell's solidity byte (see u_cellGrid): 0 air, 255 full cube, 1..254 a
+// partial cell's occupancy id. Out-of-bounds cells are empty — without this,
+// CLAMP_TO_EDGE would fold the lookup back onto a real edge cell and report
+// false occlusion (e.g. AO at the map border).
+uint cellSolidity(vec3 cell) {
     // `cell` is a world-cell coordinate; translate into the resident grid's
     // own local space before bounds-checking/sampling.
     vec3 local = cell - u_windowOrigin;
     if(local.x < 0.0 || local.x >= u_windowSize.x ||
        local.y < 0.0 || local.y >= u_windowSize.y ||
        local.z < 0.0 || local.z >= u_windowSize.z) {
-        return false;
+        return 0u;
     }
-    return texelFetch(u_cellSolidity, windowSlot(local), 0).r > 0.5;
+    return texelFetch(u_cellGrid, windowSlot(local), 0).r;
+}
+
+const uint SOLID_MIN = 1u;     // smallest solid byte
+const uint SOLID_FULL = 255u;  // a cell that fills its cube
+
+// Check if a cell at integer coordinates is solid. A partial cell counts.
+bool isCellSolid(vec3 cell) {
+    return cellSolidity(cell) >= SOLID_MIN;
 }
 
 // Per-cell emission (highlight) color, sampled by integer cell coordinate using the
@@ -490,7 +517,8 @@ uint cellRegionAt(vec3 cell) {
        local.z < 0.0 || local.z >= u_windowSize.z) {
         return 0u;
     }
-    return texelFetch(u_cellRegionIndex, windowSlot(local), 0).r;
+    // The region half sits one window-height up the same texture.
+    return texelFetch(u_cellGrid, windowSlot(local) + ivec3(0, int(u_windowSize.y), 0), 0).r;
 }
 
 vec3 cellEmissionColorAt(vec3 cell) {
@@ -529,11 +557,63 @@ vec3 emissionCellFromFace(vec3 orig, vec3 faceDir) {
     return floor(orig / u_cellSize - faceDir * OWNER_CELL_EPS);
 }
 
+// Whether the ray `origin + dir * t` meets a solid sub-cell of the partial
+// cell `cell` (occupancy id `id`) from `tEnter` on. A second, small DDA over
+// the cell's 4 x 4 x 4 occupancy bits; it ends when the ray leaves the cell,
+// ten steps at most.
+const float OCC_RES = 4.0;
+bool occupancyHit(uint id, vec3 cell, vec3 origin, vec3 dir, float tEnter) {
+    uvec2 bits = texelFetch(u_shapeOccupancy, ivec2(int(id), 0), 0).rg;
+    if(bits == uvec2(0u)) return false;
+
+    // Sub-cell space: the cell spans [0, 4) on each axis.
+    vec3 o = (origin - cell) * OCC_RES;
+    vec3 d = dir * OCC_RES;
+    vec3 sub = clamp(floor(o + d * tEnter), 0.0, OCC_RES - 1.0);
+    vec3 s = sign(d);
+    vec3 tDelta = vec3(
+        d.x != 0.0 ? abs(1.0 / d.x) : 1e10,
+        d.y != 0.0 ? abs(1.0 / d.y) : 1e10,
+        d.z != 0.0 ? abs(1.0 / d.z) : 1e10);
+    // t at which the ray crosses the next sub-cell boundary on each axis.
+    vec3 tMax = vec3(
+        d.x > 0.0 ? (sub.x + 1.0 - o.x) / d.x : d.x < 0.0 ? (sub.x - o.x) / d.x : 1e10,
+        d.y > 0.0 ? (sub.y + 1.0 - o.y) / d.y : d.y < 0.0 ? (sub.y - o.y) / d.y : 1e10,
+        d.z > 0.0 ? (sub.z + 1.0 - o.z) / d.z : d.z < 0.0 ? (sub.z - o.z) / d.z : 1e10);
+
+    for(int i = 0; i < 12; i++) {
+        int bit = int(sub.x) + 4 * int(sub.z) + 16 * int(sub.y);
+        uint word = bit < 32 ? bits.x : bits.y;
+        if(((word >> uint(bit & 31)) & 1u) == 1u) return true;
+
+        if(tMax.x <= tMax.y && tMax.x <= tMax.z) {
+            sub.x += s.x; tMax.x += tDelta.x;
+        } else if(tMax.y <= tMax.z) {
+            sub.y += s.y; tMax.y += tDelta.y;
+        } else {
+            sub.z += s.z; tMax.z += tDelta.z;
+        }
+        if(any(lessThan(sub, vec3(0.0))) || any(greaterThanEqual(sub, vec3(OCC_RES)))) {
+            return false;
+        }
+    }
+    return false;
+}
+
 // 3D DDA ray march using continuous cell-space positions (Amanatides & Woo).
 // Each fragment traces its own ray from origin to dest, producing per-pixel
 // clipping boundaries instead of snapping to cell edges.
+//
+// `refine` chooses what a PARTIAL cell (a custom shape that does not fill its
+// cube) means to the ray:
+//   false  it blocks like a cube. Line of sight uses this, and must: the CPU
+//          mirrors (ray-blocked.ts, the fog sweep) know only whole cells, and
+//          the two have to agree ray for ray.
+//   true   only its solid sub-cells block, and the START cell is tested too
+//          when it is partial (the ray usually starts on that shape's own
+//          surface, and may be heading back into it). Cast shadows use this.
 const int MAX_RAY_STEPS = 96;
-bool isRayBlocked(vec3 origin, vec3 dest) {
+bool rayBlocked(vec3 origin, vec3 dest, bool refine) {
     vec3 startCell = floor(origin);
     vec3 endCell = floor(dest);
 
@@ -541,6 +621,12 @@ bool isRayBlocked(vec3 origin, vec3 dest) {
     if(startCell == endCell) return false;
 
     vec3 dir = dest - origin;
+
+    if(refine) {
+        uint startSolid = cellSolidity(startCell);
+        if(startSolid >= SOLID_MIN && startSolid < SOLID_FULL &&
+           occupancyHit(startSolid, startCell, origin, dir, 0.0)) return true;
+    }
     vec3 s = sign(dir);
 
     // t increment per full cell crossing
@@ -562,13 +648,15 @@ bool isRayBlocked(vec3 origin, vec3 dest) {
     vec3 pos = startCell;
 
     for(int i = 0; i < MAX_RAY_STEPS; i++) {
-        // Advance along axis with smallest tMax
+        // Advance along axis with smallest tMax. `tEnter` is where the ray
+        // crosses into the cell it is about to step to.
+        float tEnter;
         if(tMaxX <= tMaxY && tMaxX <= tMaxZ) {
-            pos.x += s.x; tMaxX += tDeltaX;
+            tEnter = tMaxX; pos.x += s.x; tMaxX += tDeltaX;
         } else if(tMaxY <= tMaxZ) {
-            pos.y += s.y; tMaxY += tDeltaY;
+            tEnter = tMaxY; pos.y += s.y; tMaxY += tDeltaY;
         } else {
-            pos.z += s.z; tMaxZ += tDeltaZ;
+            tEnter = tMaxZ; pos.z += s.z; tMaxZ += tDeltaZ;
         }
 
         // Reached destination cell — not blocked
@@ -581,10 +669,19 @@ bool isRayBlocked(vec3 origin, vec3 dest) {
            localPos.y < 0.0 || localPos.y >= u_windowSize.y ||
            localPos.z < 0.0 || localPos.z >= u_windowSize.z) return false;
 
-        // Intermediate solid cell — blocked
-        if(isCellSolid(pos)) return true;
+        // Intermediate solid cell — blocked, unless it is a partial cell the
+        // ray passes through the empty part of.
+        uint solid = texelFetch(u_cellGrid, windowSlot(localPos), 0).r;
+        if(solid >= SOLID_MIN) {
+            if(!refine || solid == SOLID_FULL) return true;
+            if(occupancyHit(solid, pos, origin, dir, tEnter)) return true;
+        }
     }
     return false;
+}
+
+bool isRayBlocked(vec3 origin, vec3 dest) {
+    return rayBlocked(origin, dest, false);
 }
 
 // ── Fog-of-war ───────────────────────────────────────────────────────────────────────
@@ -942,17 +1039,49 @@ float computeAO(vec3 worldPos) {
 
 // ── Directional cast shadow ─────────────────────────────────────────────────────────
 // March the solidity grid from the fragment toward the first directional light (reuses
-// the DDA). `off` jitters the ray origin (cell-space, horizontal). 1 = blocked, 0 = lit.
-float shadowSample(vec3 worldPos, vec3 worldNormal, vec2 off) {
-    vec3 origin = worldPos / u_cellSize + worldNormal * 0.05 + vec3(off.x, 0.0, off.y);
+// the DDA, refined: a partial cell blocks only where its shape is). `off` jitters the
+// ray origin (cell-space). 1 = blocked, 0 = lit.
+//
+// `lift` is the start bias along the normal, and `slide` the surface the
+// jitter moves along, both set by computeCastShadow for the kind of face:
+//
+//   cube face (or smoothed terrain, whose worldPos is still the cube face)
+//     A hair off the face puts the origin in the empty cell beside it, and
+//     the jitter is horizontal, as it always was.
+//
+//   a partial cell's own face
+//     The face is INSIDE its cell, next to occupancy bits that are a 4-step
+//     approximation of it: a set sub-cell reaches up to ~0.2 of a cell past
+//     the true surface. Starting closer than that lets the shape shadow
+//     itself in sub-cell steps, so the origin is lifted clear. And a
+//     horizontal jitter on a slope moves the origin into the roof (or off
+//     it), so the jitter slides along the face's own plane instead.
+float shadowSample(vec3 worldPos, vec3 worldNormal, vec2 off, float lift, vec3 slide) {
+    vec3 jitter = vec3(off.x, 0.0, off.y);
+    if(slide.y > 0.3) {
+        // Stay on the plane through the fragment: dot(jitter, slide) == 0.
+        jitter.y = clamp(-(slide.x * off.x + slide.z * off.y) / slide.y, -2.0, 2.0);
+    }
+    vec3 origin = worldPos / u_cellSize + worldNormal * lift + jitter;
     vec3 toLight = normalize((-u_dirLightDir[0]) / u_cellSize);
     vec3 dest = origin + toLight * u_shadowDistance;
-    return isRayBlocked(origin, dest) ? 1.0 : 0.0;
+    return rayBlocked(origin, dest, true) ? 1.0 : 0.0;
 }
 
-float computeCastShadow(vec3 worldPos, vec3 worldNormal) {
+const float SHADOW_LIFT = 0.05;          // cells, off a cube face
+const float SHADOW_LIFT_PARTIAL = 0.2;   // cells, off a partial cell's face
+
+float computeCastShadow(vec3 worldPos, vec3 worldNormal, vec3 faceDir) {
     if(u_numDirLights == 0) return 0.0;
-    if(u_shadowScatter <= 0.0) return shadowSample(worldPos, worldNormal, vec2(0.0));
+    // Is this fragment on a partial cell's own face? Its owner cell says.
+    uint owner = cellSolidity(emissionCellFromFace(worldPos, faceDir));
+    bool partialFace = owner >= SOLID_MIN && owner < SOLID_FULL;
+    float lift = partialFace ? SHADOW_LIFT_PARTIAL : SHADOW_LIFT;
+    vec3 slide = partialFace ? faceDir : vec3(0.0);
+    // The lighting normal can be smoothed or normal-mapped; the lift has to
+    // follow the real face.
+    vec3 liftDir = partialFace ? faceDir : worldNormal;
+    if(u_shadowScatter <= 0.0) return shadowSample(worldPos, liftDir, vec2(0.0), lift, slide);
     if(u_scatterType == 2) {
         // smooth-fade: average a FILLED disk of rays (golden-angle sunflower). Filling
         // the disk (not just its rim) makes coverage change gradually across the
@@ -964,12 +1093,12 @@ float computeCastShadow(vec3 worldPos, vec3 worldNormal) {
             float fi = float(i) + 0.5;
             float a = fi * 2.39996323;                 // golden angle
             vec2 off = vec2(cos(a), sin(a)) * sqrt(fi / 16.0) * s;
-            sum += shadowSample(worldPos, worldNormal, off);
+            sum += shadowSample(worldPos, liftDir, off, lift, slide);
         }
         return sum / 16.0;
     }
     vec2 seed = worldPos.xz / u_cellSize.xz;
-    return shadowSample(worldPos, worldNormal, scatterOffset(seed) * u_shadowScatter);
+    return shadowSample(worldPos, liftDir, scatterOffset(seed) * u_shadowScatter, lift, slide);
 }
 
 // ── Decals ───────────────────────────────────────────────────────────────────────────
@@ -1327,7 +1456,7 @@ void main() {
             lighting *= 1.0 - u_aoWeight * computeAO(v_origWorldPos);
         }
         if(u_shadowWeight > 0.0) {
-            lighting *= 1.0 - u_shadowWeight * computeCastShadow(v_origWorldPos, v_worldNormal);
+            lighting *= 1.0 - u_shadowWeight * computeCastShadow(v_origWorldPos, v_worldNormal, v_trueFaceDir);
         }
         if(u_heightRampWeight > 0.0) {
             float t = clamp((v_worldPos.y - u_heightRampMinY)

@@ -337,8 +337,19 @@ export interface CameraT
      */
     fullResolution: { width: number; height: number };
 
-    // Cell solidity texture for per-fragment line-of-sight raycasting
+    // The per-cell grid texture (`u_cellGrid`, R8UI array): solidity in its
+    // lower half, for per-fragment raycasting, and the region index in an
+    // upper half that exists only once some cell carries a region. See
+    // render-cell-maps.ts `ensureCellGrid`.
     visibilityTexture: WebGLTexture | null;
+    /** Window size the grid texture is allocated for. */
+    cellGridDims: { x: number; y: number; z: number } | null;
+    /** Whether the grid texture has its region half. */
+    cellGridHasRegion: boolean;
+    /** Occupancy masks for partial cells (`u_shapeOccupancy`, RG32UI 256x1). */
+    shapeOccupancyTexture: WebGLTexture | null;
+    /** `shapeOccupancyVersion()` as last uploaded. */
+    shapeOccupancyVersion: number;
     // cellStoreGeneration() as of the last visibilityTexture upload, plus the
     // window dims it was sized to. Terrain changes far less often than once a
     // frame, so comparing these lets the whole-window texImage3D be skipped on
@@ -351,8 +362,6 @@ export interface CameraT
 
     // Per-cell emission (highlight) color texture (RGBA8, flattened cell grid).
     cellEmissionColorTexture: WebGLTexture | null;
-    /** Per-cell region-index texture (R8UI 2D array, layer = z). */
-    cellRegionIndexTexture: WebGLTexture | null;
     // Whether the resident emission-color texture has any non-black cell (gates the
     // shader term + avoids binding an empty texture).
     cellEmissionColorHasAny: boolean;
@@ -470,10 +479,13 @@ export function builder(options: CameraOptions): CameraT {
       baseResolution: { width: 800, height: 600 }, // Default, will be updated in init()
       fullResolution: { width: 800, height: 600 }, // Default, will be updated in init()
       visibilityTexture: null,
+      cellGridDims: null,
+      cellGridHasRegion: false,
+      shapeOccupancyTexture: null,
+      shapeOccupancyVersion: -1,
       solidityGeneration: -1,
       solidityDims: null,
       cellEmissionColorTexture: null,
-      cellRegionIndexTexture: null,
       cellEmissionColorHasAny: false,
       cellRegionIndexHasAny: false,
       cellEmissionColorVersion: -1,

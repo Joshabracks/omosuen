@@ -357,7 +357,7 @@ function getSpriteLocations(
     fboUvScale: u('u_fboUvScale'),
     fboUvOffset: u('u_fboUvOffset'),
     screenSize: u('u_screenSize'),
-    cellSolidity: u('u_cellSolidity'),
+    cellSolidity: u('u_cellGrid'),
     cellEmissionColor: u('u_cellEmissionColor'),
     hasCellEmissionColor: u('u_hasCellEmissionColor'),
     cellIdTexture: u('u_cellIdTexture'),

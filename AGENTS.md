@@ -422,6 +422,37 @@ under `vendor/`, and ship via the `plugin-release.yml` workflow (release = bump 
   a seam that persists until something else rebuilds the neighbour. `test:dirty-reach` pins the
   rule and `test:wasm-mesh`'s border-agreement check pins that two adjacent chunks emit identical
   border positions and normals.
+- **A custom shape's solidity byte is the id of its occupancy mask, and only the cast-shadow
+  ray reads it.** The solidity byte is 0 for air, 255 for a cell that fills its cube, and
+  1..254 for a custom shape that does not: the id of a 4 x 4 x 4 occupancy mask
+  (`src/component/cell-map/shape-occupancy.ts`, a leaf module). Every "is this cell solid"
+  test, in the shaders and in every CPU mirror (`ray-blocked.ts`, the fog sweep), is
+  **non-zero**, never `== 255` and never `> 127` -- line of sight, fog and AO must keep
+  treating a partial cell as a cube, because the CPU mirrors know only whole cells and have
+  to agree with the shader ray for ray. `rayBlocked(origin, dest, refine)` in `unified.frag`
+  is the one DDA; `refine` is true for cast shadows only, where a partial cell blocks only
+  at its set sub-cells (`occupancyHit`) and the start cell is tested too. Without this a
+  roof slope was shadowed by the empty part of the next roof cell, in a pattern that
+  repeated per cell. A shape is reduced to its mask when it is registered
+  (`rebuildDirtyChunks` passes the id to `mesh_custom_commit`); equal masks share an id and
+  past 254 distinct masks a shape falls back to 255 with one warning. Registering or
+  clearing a shape changes the byte of cells that did not change, so it drops the cached
+  solidity map and bumps the store generation (`invalidate_solidity`). Masks are
+  centre-sampled on purpose: a set sub-cell then reaches at most about 0.2 of a cell past
+  the true surface, which `SHADOW_LIFT_PARTIAL` clears; marking every sub-cell the surface
+  touches would make shapes shadow themselves in steps. The bit order
+  (`sx + 4*sz + 16*sy`) is hard-coded in the module and in `occupancyHit` -- change both.
+  Known limits: shadow detail on and from a custom shape is a quarter of a cell; contact
+  shadows on a custom shape's own faces start 0.2 of a cell out; a shape with no inside
+  (a flat panel) occupies every sub-cell it touches. `test:shape-occupancy` pins the masks
+  and ids, `test:wasm` the byte.
+- **Solidity and the region index share one texture, `u_cellGrid`.** An R8UI array on unit 3,
+  stacked along Y: rows `[0, Y)` are solidity, rows `[Y, 2Y)` the region index, each uploaded
+  straight from its own buffer on its own schedule (`ensureCellGrid` in
+  `render-cell-maps.ts`). The region half is allocated only once some cell carries a region;
+  growing or resizing the texture blanks both halves and resets both tracked versions. They
+  were merged to free unit 9 for `u_shapeOccupancy`, so the unified program is still at all
+  16 samplers. The particle program reads the same texture as an integer sampler.
 - **The cell that owns a face fragment comes from stepping against `v_trueFaceDir`, not from
   assuming the face is on a cell boundary.** `emissionCellFromFace` (`unified.frag`) floors a
   point pushed `OWNER_CELL_EPS` cells into the solid. It feeds the per-cell emission colour, the
@@ -554,6 +585,7 @@ npm run test:wasm-mesh     # WASM mesher golden suite
 npm run test:wasm-audio    # WASM audio golden suite
 npm run test:audio-graph   # voice chain, buses, inserts (fake Web Audio context)
 npm run test:alpha-scan    # partial-alpha scan + palette translucency (sprite depth ordering)
+npm run test:shape-occupancy  # custom-shape occupancy masks + ids (cast shadows)
 npm run test:decals        # decal store: binning + projection mirror
 npm run test:decal-presentation  # decal fog tracking rules
 npm run test:animation-cues  # frame-advance loop + cue rules

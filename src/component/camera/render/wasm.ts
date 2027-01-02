@@ -59,7 +59,11 @@ interface RenderExports {
   mesh_custom_stage_verts: (count: number) => number;
   mesh_custom_stage_indices: (count: number) => number;
   mesh_custom_stage_uvs: (count: number) => number;
-  mesh_custom_commit: (shapeIndex: number, coverMask: number) => void;
+  mesh_custom_commit: (
+    shapeIndex: number,
+    coverMask: number,
+    occupancy: number,
+  ) => void;
   mesh_vertex_stride: () => number;
   mesh_set_smoothing: (smoothing: number, normalSmoothing: number) => void;
   mesh_build_chunk: (cx: number, cy: number, cz: number) => void;
@@ -429,6 +433,10 @@ export function clearCustomShapes(): void {
  * local -0.5..0.5; the mesher shifts them by +0.5 to fill the cell footprint and
  * emits the triangles into the same vertex pool as cubes (so they smooth/dedup
  * together — no seams). Must run after clearCustomShapes(), before building chunks.
+ *
+ * `occupancy` is the solidity byte cells of this shape get (see
+ * `cell-map/shape-occupancy.ts`): 1..254 names an occupancy mask, anything
+ * else means a full cube. Committing a shape drops the cached solidity map.
  */
 export function setCustomShape(
   shapeIndex: number,
@@ -436,6 +444,7 @@ export function setCustomShape(
   indices: ArrayLike<number>,
   uvs?: ArrayLike<number>,
   coverMask = 0x3f,
+  occupancy = 255,
 ): void {
   const e = ex();
   const vptr = e.mesh_custom_stage_verts(vertices.length);
@@ -450,7 +459,7 @@ export function setCustomShape(
     const uview = new Float32Array(e.memory.buffer, uptr, uvLen);
     for (let i = 0; i < uvLen; i++) uview[i] = uvs[i];
   }
-  e.mesh_custom_commit(shapeIndex, coverMask & 0x3f);
+  e.mesh_custom_commit(shapeIndex, coverMask & 0x3f, occupancy & 0xff);
 }
 
 /** Copies the current MESH_* output buffers out into standalone arrays. */

@@ -17,6 +17,7 @@ import {
   buildChunkMeshWasm,
   buildChunkMeshSmoothedWasm,
 } from '../camera/render/wasm';
+import { occupancyIdForShape, resetShapeOccupancy } from './shape-occupancy';
 
 /**
  * Default per-frame time budget for (re)meshing dirty chunks, in
@@ -160,6 +161,7 @@ function rebuildDirtyChunksImpl(cellMap: CellMapT, budgetMs: number): void {
   // that can possibly be new.
   if (cellMap.customShapesFullResync) {
     clearCustomShapes();
+    resetShapeOccupancy();
     for (let i = 2; i < cellMap.meshes.length; i++) {
       const mesh = cellMap.meshes[i];
       if (mesh && mesh.indices.length > 0) {
@@ -169,6 +171,7 @@ function rebuildDirtyChunksImpl(cellMap: CellMapT, budgetMs: number): void {
           mesh.indices,
           mesh.uvs,
           packFaceCover(mesh),
+          occupancyIdForShape(mesh.vertices, mesh.indices),
         );
       }
     }
@@ -184,6 +187,7 @@ function rebuildDirtyChunksImpl(cellMap: CellMapT, budgetMs: number): void {
           mesh.indices,
           mesh.uvs,
           packFaceCover(mesh),
+          occupancyIdForShape(mesh.vertices, mesh.indices),
         );
       }
     }

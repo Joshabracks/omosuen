@@ -496,12 +496,42 @@ fn slot_index_of(
     sz * dims[1] * dims[0] + sy * dims[0] + sx
 }
 
+/// The solidity byte of a cell: 0 for air, 255 for a cell that fills its
+/// whole cube, and 1..=254 for a custom shape that fills only part of it --
+/// the id of its occupancy mask (`mesh_custom_commit`'s `occupancy`, assigned
+/// by JS, which also owns the table the ids index).
+///
+/// Every consumer that asks "is this cell solid" (line of sight, fog, AO,
+/// pathing mirrors) tests for NON-ZERO, never for 255, so a partial cell is
+/// as solid as a cube to all of them. Only the cast
+/// shadow ray reads the id, to test the shape's real extent instead of its
+/// cube. A shape that is not registered yet reads as a full cube; registering
+/// it drops the cached map (see `invalidate_solidity`).
 #[inline]
 fn solid_byte(packed: u32) -> u8 {
-    if unpack_visible_solid(packed) {
-        255
-    } else {
-        0
+    if !unpack_visible_solid(packed) {
+        return 0;
+    }
+    let shape = unpack_shape(packed) as usize;
+    if shape < 2 {
+        return 255;
+    }
+    let shapes = unsafe { &*core::ptr::addr_of!(CUSTOM_SHAPES) };
+    match shapes.get(shape) {
+        Some(cs) => cs.occupancy,
+        _ => 255,
+    }
+}
+
+/// Drops the cached solidity map and bumps the store generation, so the next
+/// read rebuilds it and JS re-uploads it. For a change to what `solid_byte`
+/// returns for cells that did not themselves change: a custom shape being
+/// registered, re-registered or cleared.
+fn invalidate_solidity() {
+    unsafe {
+        let store = &mut *core::ptr::addr_of_mut!(STORE);
+        store.solidity_valid = false;
+        store.generation = store.generation.wrapping_add(1);
     }
 }
 
@@ -958,6 +988,7 @@ struct CustomShape {
     indices: Vec<u32>, // triangle indices
     uvs: Vec<f32>,     // flat [u, v] per vertex; empty = triplanar (no UV mode)
     cover_mask: u32,   // 6 bits in FACE_DIRS order; set bit = covers that face
+    occupancy: u8,     // solidity byte for cells of this shape (see `solid_byte`)
 }
 static mut CUSTOM_SHAPES: Vec<CustomShape> = Vec::new();
 static mut CUSTOM_STAGE_VERTS: Vec<f32> = Vec::new();
@@ -1043,6 +1074,7 @@ pub extern "C" fn mesh_custom_clear() {
         (*core::ptr::addr_of_mut!(CUSTOM_SHAPES)).clear();
         *core::ptr::addr_of_mut!(CUSTOM_UV_ENABLED) = false;
     }
+    invalidate_solidity();
 }
 
 /// Reserves the custom-shape vertex staging buffer (flat f32 x,y,z) and returns
@@ -1083,7 +1115,7 @@ pub extern "C" fn mesh_custom_stage_uvs(count: usize) -> *mut f32 {
 /// Commits the staged verts + indices + uvs (and a 6-bit face-cover mask) as the
 /// custom shape at `shape_index`.
 #[no_mangle]
-pub extern "C" fn mesh_custom_commit(shape_index: usize, cover_mask: u32) {
+pub extern "C" fn mesh_custom_commit(shape_index: usize, cover_mask: u32, occupancy: u32) {
     unsafe {
         let shapes = &mut *core::ptr::addr_of_mut!(CUSTOM_SHAPES);
         if shapes.len() <= shape_index {
@@ -1092,6 +1124,7 @@ pub extern "C" fn mesh_custom_commit(shape_index: usize, cover_mask: u32) {
                 indices: Vec::new(),
                 uvs: Vec::new(),
                 cover_mask: 0x3f,
+                occupancy: 255,
             });
         }
         let sv = &*core::ptr::addr_of!(CUSTOM_STAGE_VERTS);
@@ -1107,8 +1140,11 @@ pub extern "C" fn mesh_custom_commit(shape_index: usize, cover_mask: u32) {
             indices: si.clone(),
             uvs: if has_uv { su.clone() } else { Vec::new() },
             cover_mask: cover_mask & 0x3f,
+            // Anything outside the partial range means "treat as a full cube".
+            occupancy: if (1..255).contains(&occupancy) { occupancy as u8 } else { 255 },
         };
     }
+    invalidate_solidity();
 }
 
 /// Floats per emitted vertex: 13 (pos3+normal3+origPos3+emission1+trueFaceDir3),

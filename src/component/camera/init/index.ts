@@ -99,11 +99,12 @@ export async function init(component: ComponentData): Promise<void> {
   // An unset sampler defaults to unit 0, where u_albedoTexture (a float
   // sampler2D) lives, and an integer and a float sampler on one unit make
   // EVERY draw fail with GL_INVALID_OPERATION -- not just draws that sample
-  // them. u_cellRegionIndex used to be set only while drawing a cell-map, so
+  // them. The region sampler (since merged into u_cellGrid) used to be set only while drawing a cell-map, so
   // a sprite-only scene drew nothing at all. The passes still re-pin the
   // units they bind; this just guarantees no draw ever sees the default.
   gl.uniform1i(gl.getUniformLocation(unifiedProgram, 'u_cellIdTexture'), 8);
-  gl.uniform1i(gl.getUniformLocation(unifiedProgram, 'u_cellRegionIndex'), 9);
+  gl.uniform1i(gl.getUniformLocation(unifiedProgram, 'u_cellGrid'), 3);
+  gl.uniform1i(gl.getUniformLocation(unifiedProgram, 'u_shapeOccupancy'), 9);
   // The sprite pass's per-instance data textures, pinned the same way (one of
   // them is an integer sampler too).
   initSpriteInstanceResources(gl, unifiedProgram, camera.id!);

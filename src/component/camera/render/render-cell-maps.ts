@@ -22,6 +22,11 @@ import { sweepExploredCells } from './explored-sweep';
 import { bindDecalUniforms } from './decal-uniforms';
 import { fogUsesExploredHistory, setFogUniforms } from './fog-uniforms';
 import { computeSolidityMap } from './visibility-mask';
+import {
+  OCCUPANCY_TABLE_SIZE,
+  shapeOccupancyTable,
+  shapeOccupancyVersion,
+} from '../../cell-map/shape-occupancy';
 import { cellStoreGeneration } from './wasm';
 import {
   isProfilingEnabled,
@@ -212,7 +217,7 @@ function getMaxArrayTextureLayers(gl: WebGL2RenderingContext): number {
 let warnedTextureClamp = false;
 
 /**
- * `uploadVisibilityTexture`/`uploadCellEmissionColorTexture` (below) pack the
+ * `uploadSolidity`/`uploadCellEmissionColorTexture` (below) pack the
  * window's 3D data into a `TEXTURE_2D_ARRAY` (width=windowSize.x,
  * height=windowSize.y, depth/layers=windowSize.z) -- each axis has its own
  * independent GPU limit (X/Y against `gl.MAX_TEXTURE_SIZE`, Z against
@@ -304,48 +309,170 @@ function shouldApplyResize(
 }
 
 /**
- * Uploads a per-cell visibility mask as a `TEXTURE_2D_ARRAY` R8 texture,
- * sized to whatever's currently resident in the canonical store (today: the
- * whole map; once the shiftable hot window lands, the window).
- * Texture layout: width = windowX, height = windowY, layers = windowZ.
- * Layer z, texel (x, y) → cell (x, y, z), in window-local coordinates. This
- * is exactly the WASM solidity buffer's own layout (z-outermost, then y,
- * then x -- see `computeSolidityMap`), so the buffer uploads directly with
- * no JS-side repacking.
+ * Makes sure the camera's per-cell GRID texture exists at this window size,
+ * with a region half if one is needed. Returns whether it was (re)allocated.
+ *
+ * The grid is ONE R8UI `TEXTURE_2D_ARRAY` (unit 3, `u_cellGrid`) holding two
+ * per-cell bytes that used to be two textures on two samplers:
+ *
+ *   rows [0, Y)    solidity, straight from the WASM buffer
+ *   rows [Y, 2Y)   region index, straight from the region channel
+ *
+ * width = windowX, layers = windowZ, and layer z, texel (x, y) is cell
+ * (x, y, z) in both halves -- exactly each source buffer's own layout
+ * (z-outermost, then y, then x), which is why the halves are stacked along Y
+ * rather than interleaved: each one still uploads with no JS-side repacking
+ * and on its own schedule. Y is stacked rather than the layer count because
+ * a window is far shorter than it is wide, and array layers are the tighter
+ * GL limit.
+ *
+ * The region half is allocated only once some cell carries a region, and is
+ * then kept (a scene without regions pays nothing for it). A fresh allocation
+ * is all zeros -- air, no region -- and resets both halves' tracked versions,
+ * so whichever half is not being uploaded right now is re-sent by its own
+ * block.
  */
-function uploadVisibilityTexture(
+function ensureCellGrid(
   gl: WebGL2RenderingContext,
   camera: CameraT,
-  mask: Uint8Array,
-  windowSize: { x: number; y: number; z: number },
-): void {
-  if (!camera.glResources.visibilityTexture) {
-    camera.glResources.visibilityTexture = gl.createTexture();
+  size: { x: number; y: number; z: number },
+  needRegion: boolean,
+): boolean {
+  const res = camera.glResources;
+  const dims = res.cellGridDims;
+  const sameDims =
+    !!dims && dims.x === size.x && dims.y === size.y && dims.z === size.z;
+  if (
+    res.visibilityTexture &&
+    sameDims &&
+    (res.cellGridHasRegion || !needRegion)
+  ) {
+    return false;
   }
-
+  const withRegion = needRegion || res.cellGridHasRegion;
+  if (!res.visibilityTexture) res.visibilityTexture = gl.createTexture();
   gl.activeTexture(gl.TEXTURE3);
-  gl.bindTexture(gl.TEXTURE_2D_ARRAY, camera.glResources.visibilityTexture);
-  // The R8 mask is tightly packed; default UNPACK_ALIGNMENT (4) would expect each
-  // row padded to a multiple of 4 bytes and reject maps whose width isn't a multiple
-  // of 4 ("ArrayBufferView not big enough"). Force tight row packing.
-  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, res.visibilityTexture);
   gl.texImage3D(
     gl.TEXTURE_2D_ARRAY,
     0,
-    gl.R8,
-    windowSize.x,
-    windowSize.y,
-    windowSize.z,
+    gl.R8UI,
+    size.x,
+    size.y * (withRegion ? 2 : 1),
+    size.z,
     0,
-    gl.RED,
+    gl.RED_INTEGER,
     gl.UNSIGNED_BYTE,
-    mask,
+    null,
   );
+  // Integer textures cannot be linearly filtered at all -- a LINEAR filter
+  // makes them INCOMPLETE and they sample as zero, silently. NEAREST is both
+  // required and exactly what these values want.
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+  res.cellGridDims = { x: size.x, y: size.y, z: size.z };
+  res.cellGridHasRegion = withRegion;
+  res.solidityGeneration = -1;
+  res.solidityDims = null;
+  res.cellRegionIndexVersion = -1;
+  return true;
+}
+
+/**
+ * Writes the solidity half of the grid (see `ensureCellGrid`) from the WASM
+ * solidity buffer, whose layout is the texture's own.
+ */
+function uploadSolidity(
+  gl: WebGL2RenderingContext,
+  camera: CameraT,
+  mask: Uint8Array,
+  windowSize: { x: number; y: number; z: number },
+): void {
+  ensureCellGrid(gl, camera, windowSize, false);
+  gl.activeTexture(gl.TEXTURE3);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, camera.glResources.visibilityTexture);
+  // The mask is tightly packed; default UNPACK_ALIGNMENT (4) would expect each
+  // row padded to a multiple of 4 bytes and reject maps whose width isn't a multiple
+  // of 4 ("ArrayBufferView not big enough"). Force tight row packing.
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texSubImage3D(
+    gl.TEXTURE_2D_ARRAY,
+    0,
+    0,
+    0,
+    0,
+    windowSize.x,
+    windowSize.y,
+    windowSize.z,
+    gl.RED_INTEGER,
+    gl.UNSIGNED_BYTE,
+    mask,
+  );
+}
+
+/**
+ * Brings the solidity half up to the store's current generation, if it is
+ * behind. Also run after the region block, which can reallocate the grid.
+ */
+function syncSolidity(
+  gl: WebGL2RenderingContext,
+  camera: CameraT,
+  solidityMap: Uint8Array,
+  windowSize: { x: number; y: number; z: number },
+): boolean {
+  const res = camera.glResources;
+  const generation = cellStoreGeneration();
+  const dims = res.solidityDims;
+  if (
+    res.solidityGeneration === generation &&
+    dims &&
+    dims.x === windowSize.x &&
+    dims.y === windowSize.y &&
+    dims.z === windowSize.z
+  ) {
+    return false;
+  }
+  uploadSolidity(gl, camera, solidityMap, windowSize);
+  res.solidityGeneration = generation;
+  res.solidityDims = { x: windowSize.x, y: windowSize.y, z: windowSize.z };
+  return true;
+}
+
+/**
+ * Uploads the shape occupancy table (`cell-map/shape-occupancy.ts`) when it
+ * has changed, and binds it on unit 9 -- the unit the region sampler held
+ * before it moved into the grid. RG32UI, 256 x 1: texel = solidity byte.
+ */
+function syncShapeOccupancy(gl: WebGL2RenderingContext, camera: CameraT): void {
+  const res = camera.glResources;
+  gl.activeTexture(gl.TEXTURE9);
+  if (!res.shapeOccupancyTexture) {
+    res.shapeOccupancyTexture = gl.createTexture();
+    res.shapeOccupancyVersion = -1;
+  }
+  gl.bindTexture(gl.TEXTURE_2D, res.shapeOccupancyTexture);
+  const version = shapeOccupancyVersion();
+  if (res.shapeOccupancyVersion === version) return;
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RG32UI,
+    OCCUPANCY_TABLE_SIZE,
+    1,
+    0,
+    gl.RG_INTEGER,
+    gl.UNSIGNED_INT,
+    shapeOccupancyTable(),
+  );
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  res.shapeOccupancyVersion = version;
 }
 
 /**
@@ -530,46 +657,35 @@ function buildCellRegionIndexBytes(cellMap: CellMapT): {
   return { bytes, hasAny };
 }
 
+/**
+ * Writes the region half of the grid (see `ensureCellGrid`), allocating that
+ * half if this is the first region the camera has seen. Returns whether the
+ * grid was reallocated, in which case the solidity half is blank again.
+ */
 function uploadCellRegionIndexTexture(
   gl: WebGL2RenderingContext,
   camera: CameraT,
   bytes: Uint8Array,
   windowSize: { x: number; y: number; z: number },
-): void {
-  if (!camera.glResources.cellRegionIndexTexture) {
-    camera.glResources.cellRegionIndexTexture = gl.createTexture();
-  }
-  // Unit 9 -- units 0-8 are all spoken for in this program (0 albedo, 1 normal,
-  // 2 cell emission, 3 solidity, 4/5 the sprite pass's emission/material,
-  // 6 cell emission color, 7 explored, 8 the cell id texture). Sharing a unit
-  // with a differently-typed sampler throws GL_INVALID_OPERATION once both
-  // uniforms have been set.
-  gl.activeTexture(gl.TEXTURE9);
-  gl.bindTexture(
-    gl.TEXTURE_2D_ARRAY,
-    camera.glResources.cellRegionIndexTexture,
-  );
+): boolean {
+  const reallocated = ensureCellGrid(gl, camera, windowSize, true);
+  gl.activeTexture(gl.TEXTURE3);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, camera.glResources.visibilityTexture);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-  gl.texImage3D(
+  gl.texSubImage3D(
     gl.TEXTURE_2D_ARRAY,
     0,
-    gl.R8UI,
+    0,
+    windowSize.y,
+    0,
     windowSize.x,
     windowSize.y,
     windowSize.z,
-    0,
     gl.RED_INTEGER,
     gl.UNSIGNED_BYTE,
     bytes,
   );
-  // Integer textures cannot be linearly filtered at all -- a LINEAR filter
-  // makes them INCOMPLETE and they sample as zero, silently. NEAREST is both
-  // required and exactly what a region index wants.
-  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+  return reallocated;
 }
 
 /**
@@ -585,11 +701,8 @@ function uploadCellRegionIndexDelta(
   cellMap: CellMapT,
   fromVersion: number,
 ): void {
-  gl.activeTexture(gl.TEXTURE9);
-  gl.bindTexture(
-    gl.TEXTURE_2D_ARRAY,
-    camera.glResources.cellRegionIndexTexture,
-  );
+  gl.activeTexture(gl.TEXTURE3);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, camera.glResources.visibilityTexture);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
   const { x: mx, y: my } = cellMap.mapSize;
   const values = cellMap.regionIndexMap.value;
@@ -600,12 +713,13 @@ function uploadCellRegionIndexDelta(
     texel[0] = v;
     if (v !== 0) camera.glResources.cellRegionIndexHasAny = true;
     // `region` is already a slot coordinate (see `setRegionIndex`), so the
-    // buffer read above and this texel write address the same cell.
+    // buffer read above and this texel write address the same cell. The
+    // region half starts one window-height up the grid.
     gl.texSubImage3D(
       gl.TEXTURE_2D_ARRAY,
       0,
       region.x,
-      region.y,
+      region.y + my,
       region.z,
       1,
       1,
@@ -956,7 +1070,6 @@ export function renderCellMaps(
     program,
     'u_hasCellRegionIndex',
   );
-  const uCellRegionIndex = gl.getUniformLocation(program, 'u_cellRegionIndex');
   const uCellEmissionColor = gl.getUniformLocation(
     program,
     'u_cellEmissionColor',
@@ -977,7 +1090,8 @@ export function renderCellMaps(
 
   // Per-fragment raycasting uniform locations (vision-source array uniforms
   // are cached/uploaded separately -- see visibility-uniforms.ts)
-  const uCellSolidity = gl.getUniformLocation(program, 'u_cellSolidity');
+  const uCellGrid = gl.getUniformLocation(program, 'u_cellGrid');
+  const uShapeOccupancy = gl.getUniformLocation(program, 'u_shapeOccupancy');
   // Per-cell-map fog-of-war opt-out -- see cellMap.revealExempt usage below.
   const uFogExempt = gl.getUniformLocation(program, 'u_fogExempt');
   const uExploredTexture = gl.getUniformLocation(program, 'u_exploredTexture');
@@ -1437,30 +1551,13 @@ export function renderCellMaps(
       if (profiling) {
         solidityComputeMs += performance.now() - solidityComputeT0;
       }
-      // The upload -- a whole-window texImage3D, reallocating and re-sending
-      // the entire R8 array texture -- used to run unconditionally every
-      // frame, making it the only one of this pass's five window textures with
-      // no version gate. computeSolidityMap() itself stays unconditional: it's
-      // a flag read when nothing changed, and sweepExploredChunks below
-      // consumes the same buffer.
-      const generation = cellStoreGeneration();
-      const dims = camera.glResources.solidityDims;
-      if (
-        camera.glResources.solidityGeneration !== generation ||
-        !dims ||
-        dims.x !== cellMap.mapSize.x ||
-        dims.y !== cellMap.mapSize.y ||
-        dims.z !== cellMap.mapSize.z
-      ) {
-        const solidityT0 = profiling ? performance.now() : 0;
-        uploadVisibilityTexture(gl, camera, solidityMap, cellMap.mapSize);
-        camera.glResources.solidityGeneration = generation;
-        camera.glResources.solidityDims = {
-          x: cellMap.mapSize.x,
-          y: cellMap.mapSize.y,
-          z: cellMap.mapSize.z,
-        };
-        if (profiling) solidityGpuUploadMs += performance.now() - solidityT0;
+      // Re-sent only when the store's contents (or the window size) changed;
+      // it used to run unconditionally every frame. computeSolidityMap()
+      // itself stays unconditional: it's a flag read when nothing changed, and
+      // sweepExploredChunks below consumes the same buffer.
+      const solidityT0 = profiling ? performance.now() : 0;
+      if (syncSolidity(gl, camera, solidityMap, cellMap.mapSize) && profiling) {
+        solidityGpuUploadMs += performance.now() - solidityT0;
       }
       // Fog-of-war "explored" persistence: throttled per-source (a no-op for
       // sources that haven't crossed into a new cell since last frame).
@@ -1497,16 +1594,19 @@ export function renderCellMaps(
         );
       }
     }
-    // Always keep u_cellSolidity pointed at unit 3, even on frames that don't
-    // (re)upload solidity data -- a sampler uniform that's never explicitly
-    // set defaults to unit 0, which u_albedoTexture (sampler2D) also uses.
-    // That silently "worked" while both uniforms were sampler2D; now that
-    // u_cellSolidity is sampler2DArray, a defaulted/stale unit-0 assignment
-    // is a hard GL_INVALID_OPERATION ("two textures of different types use
-    // the same sampler location") the moment both uniforms have ever been set.
+    // Always keep u_cellGrid pointed at unit 3, even on frames that don't
+    // (re)upload it -- a sampler uniform that's never explicitly set defaults
+    // to unit 0, which u_albedoTexture (sampler2D) also uses, and two samplers
+    // of different types on one unit is a hard GL_INVALID_OPERATION ("two
+    // textures of different types use the same sampler location") the moment
+    // both uniforms have ever been set.
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, camera.glResources.visibilityTexture);
-    gl.uniform1i(uCellSolidity, 3);
+    gl.uniform1i(uCellGrid, 3);
+
+    // Occupancy masks for partial cells, which the cast-shadow ray reads.
+    syncShapeOccupancy(gl, camera);
+    gl.uniform1i(uShapeOccupancy, 9);
 
     // Per-cell-map fog-of-war opt-out (cellMap.revealExempt) -- vision-source
     // uniforms themselves are scene-global (set once above, outside this
@@ -1647,7 +1747,7 @@ export function renderCellMaps(
     ) {
       const regionT0 = profiling ? performance.now() : 0;
       if (
-        camera.glResources.cellRegionIndexTexture &&
+        camera.glResources.cellGridHasRegion &&
         camera.glResources.cellRegionIndexVersion >=
           cellMap.regionIndexFullVersion
       ) {
@@ -1660,8 +1760,14 @@ export function renderCellMaps(
       } else {
         const { bytes, hasAny } = buildCellRegionIndexBytes(cellMap);
         camera.glResources.cellRegionIndexHasAny = hasAny;
-        if (hasAny) {
-          uploadCellRegionIndexTexture(gl, camera, bytes, cellMap.mapSize);
+        if (
+          hasAny &&
+          uploadCellRegionIndexTexture(gl, camera, bytes, cellMap.mapSize) &&
+          needSolidity
+        ) {
+          // Growing the grid to hold regions blanked the solidity half this
+          // frame's solidity block had already written.
+          syncSolidity(gl, camera, computeSolidityMap(), cellMap.mapSize);
         }
       }
       camera.glResources.cellRegionIndexVersion = cellMap.regionIndexVersion;
@@ -1669,24 +1775,15 @@ export function renderCellMaps(
         regionIndexGpuUploadMs += performance.now() - regionT0;
       }
     }
-    // Pin unconditionally. An integer sampler left at its default unit 0 both
-    // collides with u_albedoTexture (a sampler2D) and makes EVERY cell draw
-    // silently fail -- no GL error surfaces at the draw call, only a blank
-    // pass. That exact bug cost this project a debugging session once already.
-    gl.activeTexture(gl.TEXTURE9);
-    gl.bindTexture(
-      gl.TEXTURE_2D_ARRAY,
-      camera.glResources.cellRegionIndexTexture,
-    );
-    gl.uniform1i(uCellRegionIndex, 9);
-    if (
+    // The region index is read from the grid's upper half, which exists only
+    // once a region has been uploaded.
+    gl.uniform1i(
+      uHasCellRegionIndex,
       camera.glResources.cellRegionIndexHasAny &&
-      camera.glResources.cellRegionIndexTexture
-    ) {
-      gl.uniform1i(uHasCellRegionIndex, 1);
-    } else {
-      gl.uniform1i(uHasCellRegionIndex, 0);
-    }
+        camera.glResources.cellGridHasRegion
+        ? 1
+        : 0,
+    );
 
     // Caps fresh GPU uploads per frame -- reassembleChunks can mark hundreds
     // of REUSED (translated, not remeshed) chunks gpuDirty in a single call

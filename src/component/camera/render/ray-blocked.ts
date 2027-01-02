@@ -28,7 +28,7 @@ function isSolidLocal(
   ) {
     return false;
   }
-  return mask[lz * dims.y * dims.x + ly * dims.x + lx] > 127;
+  return mask[lz * dims.y * dims.x + ly * dims.x + lx] > 0;
 }
 
 /**

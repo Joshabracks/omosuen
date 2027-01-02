@@ -24,6 +24,7 @@
     "test:wasm-store": "tsx test/wasm-store.test.ts",
     "test:wasm-mesh": "tsx test/wasm-mesh.test.ts",
     "test:dirty-reach": "tsx test/dirty-reach.test.ts",
+    "test:shape-occupancy": "tsx test/shape-occupancy.test.ts",
     "test:wasm-audio": "tsx test/wasm-audio.test.ts",
     "test:wasm-audio-harness": "tsx test/wasm-audio-harness.test.ts",
     "test:audio-graph": "tsx test/audio-graph.test.ts",

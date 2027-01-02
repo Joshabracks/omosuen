@@ -1667,7 +1667,7 @@ export const FogOfWar: FogOfWarMethods = {
       // rewrites and a WASM memory growth can DETACH (see visibility-mask.ts:
       // "consume it before the next call"). Awaiting mid-loop would resume with
       // a possibly-detached view, where every `mask[i]` reads `undefined`,
-      // `undefined > 127` is false, so every cell looks non-solid and every
+      // `undefined > 0` is false, so every cell looks non-solid and every
       // remaining sprite reads as visible -- occlusion silently failing open.
       //
       // Deliberately a fresh array per frame, not a reused module-level one:
@@ -1757,7 +1757,7 @@ export const FogOfWar: FogOfWarMethods = {
       // (clearing overlay entries), and a memory growth there can detach the
       // view. Nothing below may read it. Same discipline as the phantom spawns
       // further down, and the same silent fail-open if it is broken: a
-      // detached view reads `undefined`, `undefined > 127` is false, so every
+      // detached view reads `undefined`, `undefined > 0` is false, so every
       // cell looks non-solid and everything reads as visible.
       //
       // Terrain hidden while unobserved that the player can now see: drop the

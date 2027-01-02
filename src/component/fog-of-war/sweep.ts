@@ -592,7 +592,7 @@ export function isVisibleFrom(
  * WASM linear memory which the next `solidity_run()` rewrites and a WASM
  * memory growth can DETACH. Awaiting anywhere in here would resume holding a
  * possibly-detached view, where every `mask[i]` reads `undefined`,
- * `undefined > 127` is false, so every cell looks non-solid and every
+ * `undefined > 0` is false, so every cell looks non-solid and every
  * remaining sprite reads as visible -- occlusion silently failing open, with
  * no error and no crash. That is why the caller acts on these arrays only
  * after the sweep has returned.

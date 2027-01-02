@@ -12,6 +12,9 @@ import {
   loadCellStore,
   cellStoreSet,
   cellStoreFlush,
+  cellStoreGeneration,
+  setCustomShape,
+  clearCustomShapes,
 } from '../src/component/camera/render/wasm';
 import { computeSolidityMap } from '../src/component/camera/render/visibility-mask';
 import { buildRenderWasm } from '../build-tools/wasm.mjs';
@@ -54,6 +57,10 @@ function makeCase(
     expected[i] = visible && shapeIndex !== 0 ? 255 : 0;
   });
   return { flat, expected };
+}
+
+function check(cond: boolean, label: string): void {
+  if (!cond) throw new Error(label);
 }
 
 function assertEqual(a: Uint8Array, b: Uint8Array, label: string): void {
@@ -166,6 +173,50 @@ async function main(): Promise<void> {
     console.log(
       `  ✓ [mutate-reread 16x12x16] ${writes} cell writes reflected across set/flush/cached rereads`,
     );
+    passed++;
+  }
+
+  // Partial cells: a custom shape registered with an occupancy id gets that id
+  // as its solidity byte, instead of 255. Registering (or clearing) a shape
+  // changes the byte of cells that did not themselves change, so it has to
+  // drop the cached map and move the store generation -- a stale map here is
+  // a roof that casts a cube's shadow until something else edits the terrain.
+  {
+    const size = new Vector3D(4, 4, 4);
+    const total = size.x * size.y * size.z;
+    const flat = new Array3D<number>(size);
+    flat.forEach((_v, _x, _y, _z, i) => {
+      flat.indexSet(
+        i,
+        packCell({
+          materialIndex: 1,
+          shapeIndex: i % 4, // air, cube, shape 2, shape 3
+          emissionIntensity: 0,
+          visible: true,
+        }),
+      );
+    });
+    clearCustomShapes();
+    loadCellStore(flat.value, total, size.x, size.y, size.z);
+    const expect = (two: number, three: number, label: string): void => {
+      const want = new Uint8Array(total);
+      for (let i = 0; i < total; i++) want[i] = [0, 255, two, three][i % 4];
+      assertEqual(Uint8Array.from(computeSolidityMap()), want, label);
+    };
+    expect(255, 255, '[partial: unregistered shapes are cubes]');
+    const tri = { v: [0, 0, 0, 0.5, 0, 0, 0, 0.5, 0], ix: [0, 1, 2] };
+    const g0 = cellStoreGeneration();
+    setCustomShape(2, tri.v, tri.ix, undefined, 0x3f, 130);
+    check(cellStoreGeneration() !== g0, 'registering a shape moves the generation');
+    expect(130, 255, '[partial: registered id is the byte]');
+    setCustomShape(3, tri.v, tri.ix, undefined, 0x3f, 254);
+    expect(130, 254, '[partial: second shape]');
+    // Outside 1..254 means "a full cube".
+    setCustomShape(3, tri.v, tri.ix, undefined, 0x3f, 0);
+    expect(130, 255, '[partial: out-of-range id is a cube]');
+    clearCustomShapes();
+    expect(255, 255, '[partial: cleared registry]');
+    console.log('  ✓ [partial cells] occupancy ids round-trip through the solidity byte');
     passed++;
   }
 

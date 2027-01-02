@@ -59,7 +59,7 @@ const int EFFECT_TEXEL_FRAME_RECTS = 32; // 16 atlas rects, written by the rende
 
     // Cell solidity, for `killOnSolid` effects: the cell pass's own texture,
     // on its own unit (render-cell-maps.ts). u_solidSize.x == 0 = none.
-uniform highp sampler2DArray u_cellSolidity;
+uniform highp usampler2DArray u_cellSolidity;
 uniform ivec3 u_solidSize;     // texture size, in cells
 uniform ivec3 u_solidOrigin;   // world cell of the window's origin
 uniform ivec3 u_solidWrap;     // toroidal offset of that origin in the texture
@@ -224,7 +224,7 @@ bool insideSolid(vec3 p) {
     if (u_solidSize.x <= 0) return false;
     ivec3 local = ivec3(floor(p / u_cellSize)) - u_solidOrigin;
     if (any(lessThan(local, ivec3(0))) || any(greaterThanEqual(local, u_solidSize))) return false;
-    return texelFetch(u_cellSolidity, (local + u_solidWrap) % u_solidSize, 0).r > 0.5;
+    return texelFetch(u_cellSolidity, (local + u_solidWrap) % u_solidSize, 0).r != 0u;
 }
 
 // Parks the vertex outside the clip volume: the particle draws nothing.
